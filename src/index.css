@@ -1,0 +1,183 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --accent: #F97316;
+    --accent-gold: #F59E0B;
+    --bg-obsidian: #030305;
+  }
+
+  html {
+    background-color: #030305;
+    color: #F4F4F5;
+    font-family: 'Inter', 'PingFang SC', 'HarmonyOS Sans SC', 'Noto Sans SC', system-ui, sans-serif;
+    scroll-behavior: auto;
+  }
+
+  body {
+    background-color: #030305;
+    overflow-x: hidden;
+  }
+}
+
+/* Custom Linear / Vercel Minimalist Scrollbar */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #030305;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.13);
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(249, 115, 22, 0.55);
+}
+
+/* Ultra-subtle Film Grain Noise Overlay (fixed, pointer-events-none, GPU composited) */
+.noise-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  pointer-events: none;
+  opacity: 0.028;
+  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+}
+
+/* Radial-faded Architectural Grid & Dot Matrix */
+.architectural-grid {
+  background-size: 48px 48px;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.032) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.032) 1px, transparent 1px);
+  mask-image: radial-gradient(ellipse 75% 60% at 50% 24%, #000 25%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 75% 60% at 50% 24%, #000 25%, transparent 100%);
+}
+
+.dot-matrix-bg {
+  background-image: radial-gradient(rgba(255, 255, 255, 0.09) 1px, transparent 1px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 70% 65% at 50% 50%, #000 20%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 70% 65% at 50% 50%, #000 20%, transparent 100%);
+}
+
+/* Metallic Silver-White Display Gradient Text */
+.text-metallic {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F4F4F5 45%, #A1A1AA 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.text-amber-metallic {
+  background: linear-gradient(135deg, #FFF7ED 0%, #FDBA74 38%, #F97316 74%, #EA580C 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+/* Animated Conic Border Beam (GPU transform rotation) */
+@keyframes conicRotate {
+  from {
+    transform: translate(-50%, -50%) rotate(0deg);
+  }
+  to {
+    transform: translate(-50%, -50%) rotate(360deg);
+  }
+}
+
+.conic-beam-spinner {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 240%;
+  aspect-ratio: 1 / 1;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0deg,
+    transparent 250deg,
+    rgba(245, 158, 11, 0.35) 295deg,
+    #F97316 332deg,
+    #FFF7ED 352deg,
+    transparent 360deg
+  );
+  animation: conicRotate 3.4s linear infinite;
+  will-change: transform;
+}
+
+/* Zero-latency CSS Variable Mouse Spotlight Card */
+.bento-spotlight-card {
+  position: relative;
+  background: rgba(255, 255, 255, 0.026);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.bento-spotlight-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    520px circle at var(--mouse-x, -999px) var(--mouse-y, -999px),
+    rgba(249, 115, 22, 0.13),
+    rgba(245, 158, 11, 0.04) 38%,
+    transparent 70%
+  );
+  opacity: var(--spotlight-opacity, 0);
+  transition: opacity 0.28s ease;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.bento-spotlight-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: radial-gradient(
+    340px circle at var(--mouse-x, -999px) var(--mouse-y, -999px),
+    rgba(253, 186, 116, 0.85),
+    rgba(249, 115, 22, 0.42) 42%,
+    rgba(255, 255, 255, 0.06) 75%,
+    transparent 100%
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: var(--spotlight-opacity, 0);
+  transition: opacity 0.28s ease;
+  pointer-events: none;
+  z-index: 3;
+}
+
+/* Seamless Marquee with Smooth Hover Deceleration */
+@keyframes marqueeSlide {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.marquee-track {
+  display: flex;
+  width: max-content;
+  animation: marqueeSlide 34s linear infinite;
+  will-change: transform;
+}
+
+.marquee-wrap:hover .marquee-track {
+  animation-play-state: running;
+}
