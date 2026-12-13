@@ -19,6 +19,7 @@ export const SITE_CONFIG = {
   englishTag: 'HIGH-CRAFT VINYL & LIQUID GLASS AUDIO ENGINE',
   platform: 'Windows 10 / 11 (64-bit)',
   architecture: 'Electron · WebGL 2.0 · WebAudio 10-Band DSP · WinRT SMTC',
+  githubUrl: 'https://github.com/imnotkhalil/Vinyl',
   editions: [
     {
       id: 'installer',
