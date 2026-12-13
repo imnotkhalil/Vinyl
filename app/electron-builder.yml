@@ -1,0 +1,47 @@
+appId: com.vinyl.app
+productName: Vinyl
+directories:
+  buildResources: build
+  output: dist
+electronLanguages:
+  - zh-CN
+  - en-US
+extraResources:
+  - from: build/VinylSmtcBridge.exe
+    to: VinylSmtcBridge.exe
+  - from: build/icon.png
+    to: icon.png
+  - from: build/icon.ico
+    to: icon.ico
+files:
+  - out/**/*
+  - package.json
+  - "!node_modules/node-windows/**"
+  - "!node_modules/**/{README.md,README,readme.md,CHANGELOG.md,LICENSE,LICENSE.txt,*.map}"
+  - "!node_modules/**/{test,tests,__tests__,example,examples,docs}/**"
+asarUnpack:
+  - out/main/sql-wasm.wasm
+  - node_modules/sql.js/dist/sql-wasm.wasm
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  artifactName: "${productName}-${version}-${arch}-Setup.${ext}"
+  # 覆盖升级关键：appId / productName / 安装模式必须与旧版完全一致，
+  # 新安装包才会识别到已安装的旧版，直接就地替换，无需用户先卸载。
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  # 升级/卸载都不动用户数据（%APPDATA%\vinyl-player 歌单、登录态等）
+  deleteAppDataOnUninstall: false
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  runAfterFinish: true
+portable:
+  artifactName: "${productName}-${version}-${arch}-Portable.${ext}"

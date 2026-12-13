@@ -1,0 +1,683 @@
+/* ============================================================================
+ * Vinyl Player v1.1.0 Feature Styles
+ * - Desktop Transparent Lyrics Widget (#lyrics)
+ * - 4 Turntable Deck Plinth Skins (none / walnut / aluminum / acrylic)
+ * - Side A <-> Side B 3D Flip Animation
+ * - Audio Output Picker, 10-Band EQ Console & Sleep Timer Pill
+ * ============================================================================ */
+
+/* ---- TitleBar Desktop Lyrics Unlock Pill ---- */
+.tb-unlock-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  transition: background 0.16s ease, transform 0.16s ease;
+}
+
+.tb-unlock-pill:hover {
+  background: rgba(245, 158, 11, 0.36);
+  transform: translateY(-0.5px);
+}
+
+/* ---- Desktop Transparent Lyrics Window (#lyrics) ---- */
+.desktop-lyrics-root {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 18px 10px;
+  border-radius: 18px;
+  background: transparent;
+  transition: background 0.24s ease, border-color 0.24s ease;
+  border: 1px solid transparent;
+  overflow: hidden;
+  -webkit-app-region: drag;
+}
+
+.desktop-lyrics-root.is-hovering:not(.is-locked) {
+  background: rgba(12, 16, 22, 0.44);
+  border-color: rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(16px);
+}
+
+.desktop-lyrics-root.is-locked {
+  -webkit-app-region: no-drag;
+}
+
+.desktop-lyrics-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  margin-bottom: 6px;
+  border-radius: 999px;
+  background: rgba(16, 20, 28, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: none;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.desktop-lyrics-bar.visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.dl-drag-grip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  color: rgba(255, 255, 255, 0.56);
+  -webkit-app-region: drag;
+  cursor: move;
+}
+
+.dl-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.82);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.dl-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.dl-btn.active {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+.dl-sep {
+  width: 1px;
+  height: 12px;
+  background: rgba(255, 255, 255, 0.18);
+  margin: 0 2px;
+}
+
+.desktop-lyrics-stage {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.desktop-lyrics-primary {
+  font-weight: 700;
+  line-height: 1.28;
+  letter-spacing: 0.015em;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.85),
+    0 0 2px rgba(0, 0, 0, 0.95),
+    0 1px 0 rgba(0, 0, 0, 0.9);
+}
+
+.desktop-lyrics-word {
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.82));
+}
+
+.desktop-lyrics-sub {
+  font-weight: 500;
+  line-height: 1.3;
+  max-width: 96%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.88),
+    0 0 2px rgba(0, 0, 0, 0.95);
+}
+
+/* ---- Side A <-> Side B 3D Vinyl Flip Ceremony ---- */
+.vinyl-disc-flipping {
+  animation: vinylFlip180 0.88s cubic-bezier(0.32, 0.08, 0.24, 1) both;
+  transform-style: preserve-3d;
+}
+
+@keyframes vinylFlip180 {
+  0% {
+    transform: perspective(1000px) rotateY(0deg) scale(1);
+  }
+  48% {
+    transform: perspective(1000px) rotateY(90deg) scale(1.06) translateY(-10px);
+  }
+  100% {
+    transform: perspective(1000px) rotateY(180deg) scale(1);
+  }
+}
+
+/* ---- 4 Mix-and-Match Physical Turntable Deck Plinths ---- */
+.turntable-deck.deck-walnut,
+.turntable-deck.deck-aluminum,
+.turntable-deck.deck-acrylic {
+  margin-left: calc(var(--player-sleeve-size) * 0.045);
+}
+
+.deck-plinth-chassis {
+  position: absolute;
+  inset: -24px -52px -24px -24px;
+  border-radius: 20px;
+  z-index: -2;
+  pointer-events: none;
+  transition: all 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.deck-platter-well {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  z-index: -1;
+  pointer-events: none;
+  box-shadow:
+    inset 0 6px 18px rgba(0, 0, 0, 0.52),
+    0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* 1. Classic Walnut Wood Hi-Fi Plinth */
+.deck-walnut .deck-plinth-chassis {
+  background:
+    repeating-linear-gradient(
+      88deg,
+      rgba(255, 224, 186, 0.045) 0px,
+      rgba(255, 224, 186, 0.045) 2px,
+      transparent 2px,
+      transparent 9px
+    ),
+    linear-gradient(145deg, #5c3a24 0%, #3d2415 48%, #28160c 100%);
+  border: 1px solid rgba(255, 214, 168, 0.24);
+  box-shadow:
+    0 34px 72px rgba(0, 0, 0, 0.62),
+    inset 0 2px 3px rgba(255, 225, 185, 0.26),
+    inset 0 -4px 12px rgba(0, 0, 0, 0.55);
+}
+
+.deck-walnut .deck-platter-well {
+  background: rgba(16, 10, 6, 0.52);
+}
+
+/* 2. Brushed CNC Anodized Silver Aluminum Deck */
+.deck-aluminum .deck-plinth-chassis {
+  background:
+    repeating-linear-gradient(
+      90deg,
+      rgba(255, 255, 255, 0.05) 0px,
+      rgba(255, 255, 255, 0.05) 1px,
+      rgba(0, 0, 0, 0.03) 1px,
+      rgba(0, 0, 0, 0.03) 3px
+    ),
+    linear-gradient(140deg, #dde3ec 0%, #aeb7c4 48%, #7c8592 100%);
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  box-shadow:
+    0 34px 70px rgba(0, 0, 0, 0.48),
+    inset 0 2px 3px rgba(255, 255, 255, 0.8),
+    inset 0 -3px 10px rgba(24, 30, 38, 0.36);
+}
+
+.deck-aluminum .deck-platter-well {
+  background: rgba(34, 40, 48, 0.28);
+}
+
+.deck-aluminum .deck-speed-plate {
+  color: rgba(20, 26, 34, 0.72);
+  border-color: rgba(20, 26, 34, 0.24);
+  background: rgba(255, 255, 255, 0.34);
+}
+
+/* 3. Crystal Frosted Acrylic Modern Deck */
+.deck-acrylic .deck-plinth-chassis {
+  background:
+    linear-gradient(
+      142deg,
+      rgba(255, 255, 255, 0.24) 0%,
+      rgba(255, 255, 255, 0.07) 45%,
+      rgba(255, 255, 255, 0.16) 100%
+    );
+  backdrop-filter: blur(18px) saturate(165%);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  border: 1.5px solid rgba(255, 255, 255, 0.42);
+  box-shadow:
+    0 30px 66px rgba(0, 0, 0, 0.38),
+    inset 0 2px 6px rgba(255, 255, 255, 0.52),
+    inset 0 -3px 12px rgba(255, 255, 255, 0.16);
+}
+
+.deck-acrylic .deck-platter-well {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.deck-screw {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #eef2f6 0%, #6b7280 70%, #1f242c 100%);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.deck-screw.tl { top: 10px; left: 10px; }
+.deck-screw.tr { top: 10px; right: 10px; }
+.deck-screw.bl { bottom: 10px; left: 10px; }
+.deck-screw.br { bottom: 10px; right: 10px; }
+
+.deck-power-led {
+  position: absolute;
+  left: 16px;
+  bottom: 18px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.25);
+  transition: all 0.35s ease;
+}
+
+.deck-power-led.lit {
+  background: #fbbf24;
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.92), 0 0 3px #fef3c7;
+}
+
+.deck-speed-plate {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 2px 7px;
+  border-radius: 4px;
+  color: rgba(255, 240, 215, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(0, 0, 0, 0.24);
+}
+
+/* ---- Bottom-Left Audio Output + Volume HUD ---- */
+.player-hud-bottom-left-v11 {
+  position: absolute;
+  left: 28px;
+  bottom: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  z-index: 36;
+  transition: opacity 0.65s ease, transform 0.65s ease;
+}
+
+.output-device-popover {
+  left: 0 !important;
+  right: auto !important;
+  width: 288px !important;
+  transform-origin: 22px calc(100% + 14px) !important;
+}
+
+.output-vol-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.output-mute-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.88);
+}
+
+.output-vol-slider {
+  flex: 1;
+  accent-color: #ffffff;
+  cursor: pointer;
+}
+
+.output-refresh-btn {
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.7);
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.output-refresh-btn:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.2);
+}
+
+.output-device-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 185px;
+  overflow-y: auto;
+}
+
+.output-device-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  text-align: left;
+  color: rgba(255, 255, 255, 0.8);
+  background: rgba(255, 255, 255, 0.05);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.output-device-item:hover {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+
+.output-device-item.active {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+  font-weight: 600;
+}
+
+.output-device-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- Bottom-Right Trigger Row, Sleep Pill & Audio Console ---- */
+.player-br-btn-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sleep-timer-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: #fef3c7;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  backdrop-filter: blur(16px);
+  transition: background 0.16s ease;
+}
+
+.sleep-timer-pill:hover {
+  background: rgba(245, 158, 11, 0.34);
+}
+
+.audio-console-popover {
+  width: 342px !important;
+}
+
+.console-tab-bar {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  padding: 3px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.console-tab-indicator {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
+  width: calc((100% - 6px) / 3);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  pointer-events: none;
+  z-index: 0;
+  transition: transform 0.36s cubic-bezier(0.28, 1.22, 0.36, 1);
+  will-change: transform;
+}
+
+.console-tab-btn {
+  position: relative;
+  z-index: 1;
+  padding: 6px 4px;
+  border-radius: 9px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.68);
+  transition: color 0.2s ease;
+}
+
+.console-tab-btn:hover {
+  color: #fff;
+}
+
+.console-tab-btn.active {
+  color: #fff;
+  font-weight: 600;
+}
+
+.console-tab-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  will-change: transform, opacity;
+}
+
+.console-tab-panel.from-right {
+  animation: consoleTabSlideRight 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.console-tab-panel.from-left {
+  animation: consoleTabSlideLeft 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes consoleTabSlideRight {
+  from {
+    opacity: 0;
+    transform: translate3d(16px, 0, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes consoleTabSlideLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-16px, 0, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+[data-theme='light'] .console-tab-indicator {
+  background: rgba(255, 255, 255, 0.94);
+  border-color: rgba(15, 23, 42, 0.14);
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1), inset 0 1px 0 #ffffff;
+}
+
+[data-theme='light'] .console-tab-btn.active {
+  background: transparent;
+  box-shadow: none;
+}
+
+.flip-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  padding: 8px 10px;
+}
+
+.flip-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---- 10-Band Vertical Graphic EQ ---- */
+.eq-master-switch {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+.eq-sliders-grid {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 2px;
+  padding: 10px 6px 8px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.22);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  transition: opacity 0.2s ease;
+}
+
+.eq-sliders-grid.is-bypassed {
+  opacity: 0.48;
+}
+
+.eq-band-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.eq-db-val {
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.68);
+  height: 12px;
+}
+
+.eq-slider-slot {
+  height: 82px;
+  width: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.eq-range-vertical {
+  width: 78px;
+  height: 4px;
+  transform: rotate(-90deg);
+  accent-color: #93c5fd;
+  cursor: pointer;
+}
+
+.eq-freq-label {
+  font-size: 9px;
+  color: rgba(255, 255, 255, 0.58);
+}
+
+.custom-eq-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.custom-eq-chip-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.custom-eq-del {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.custom-eq-del:hover {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.22);
+}
+
+.eq-add-preset-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  width: 100%;
+}
+
+.eq-save-form {
+  display: flex;
+  gap: 6px;
+}
+
+.eq-save-input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(0, 0, 0, 0.28);
+  font-size: 12px;
+  outline: none;
+}
+
+.sleep-active-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(251, 191, 36, 0.32);
+  font-size: 12px;
+  color: #fef3c7;
+}
+
+.sleep-active-box span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}

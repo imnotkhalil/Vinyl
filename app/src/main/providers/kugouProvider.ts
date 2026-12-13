@@ -1,0 +1,832 @@
+import { createHash } from 'crypto'
+import QRCode from 'qrcode'
+import { LIKED_PLAYLIST_COVER_URL } from '../../shared/likedCover'
+import { parseLrc } from '../../shared/lrcParser'
+import type {
+  Album,
+  AlbumShelfResult,
+  ArtistDetail,
+  ArtistSummary,
+  AudioQuality,
+  AuthStatus,
+  AuthUserProfile,
+  CreatePlaylistResult,
+  ExploreFeed,
+  LyricResult,
+  Playlist,
+  PlaylistMutationResult,
+  QrLoginSession,
+  QrPollResult,
+  SearchResult,
+  StreamResolution,
+  Track
+} from '../../shared/types'
+import { extToAudioMime, streamProxy } from '../protocol/streamProxy'
+import { buildRankedAlbumShelf } from '../domain/albumAggregator'
+import {
+  analyzeTasteProfile,
+  dedupeTracks,
+  getTodayDateLabel,
+  seededShuffle,
+  trackDedupKey
+} from '../domain/exploreTaste'
+import type { OnlineMusicProvider, ProviderContext } from './types'
+import { openWebLoginWindow } from './webLoginFallback'
+
+const KUGOU_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
+
+function parseCookieHeader(cookieHeader: string): Map<string, string> {
+  const map = new Map<string, string>()
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx <= 0) continue
+    map.set(part.slice(0, idx).trim(), part.slice(idx + 1).trim())
+  }
+  return map
+}
+
+function normalizeKugouCover(url?: string): string | undefined {
+  if (!url) return undefined
+  return url.replace('{size}', '800').replace(/^http:/, 'https:')
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function mapKugouTrack(raw: any): Track {
+  const hash = String(raw.hash ?? raw.FileHash ?? raw.sqhash ?? raw.hash_320 ?? '')
+  const filename = String(raw.filename ?? raw.FileName ?? '')
+  const parts = filename.includes(' - ') ? filename.split(' - ') : []
+  const artist = String(raw.singername ?? raw.SingerName ?? parts[0] ?? '未知艺术家')
+  const title = String(raw.songname ?? raw.SongName ?? parts.slice(1).join(' - ') ?? filename ?? '未知曲目')
+  const albumId = String(raw.album_id ?? raw.AlbumID ?? `kg-al-${hash}`)
+  const albumTitle = String(raw.album_name ?? raw.AlbumName ?? '未知专辑')
+  return {
+    id: hash || String(raw.audio_id ?? title),
+    source: 'kugou',
+    title,
+    artist,
+    albumId,
+    albumTitle,
+    duration: Number(raw.duration ?? raw.Duration ?? (raw.timelen ? Number(raw.timelen) / 1000 : 0)),
+    coverUrl: normalizeKugouCover(raw.img ?? raw.Image ?? raw.album_sizable_cover),
+    liked: false,
+    extra: {
+      hash,
+      hash320: String(raw['320hash'] ?? raw.HQFileHash ?? ''),
+      sqhash: String(raw.sqhash ?? raw.SQFileHash ?? ''),
+      highHash: String(raw.res_hash ?? ''),
+      albumAudioId: String(raw.album_audio_id ?? raw.mixsongid ?? '')
+    }
+  }
+}
+
+const KUGOU_WEB_SIGN_SECRET = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt'
+
+function md5Hex(input: string): string {
+  return createHash('md5').update(input).digest('hex')
+}
+
+function signKugouWebParams(params: Record<string, string>): string {
+  const sorted = Object.keys(params)
+    .sort()
+    .map((k) => `${k}=${params[k]}`)
+    .join('')
+  const signature = md5Hex(`${KUGOU_WEB_SIGN_SECRET}${sorted}${KUGOU_WEB_SIGN_SECRET}`)
+  return new URLSearchParams({ ...params, signature }).toString()
+}
+
+export class KugouProvider implements OnlineMusicProvider {
+  readonly source = 'kugou' as const
+  private readonly ctx: ProviderContext
+  private activeQrSessions = new Map<
+    string,
+    { qrcodeKey: string; mid: string; uuid: string; expiresAt: number }
+  >()
+  private likedTrackIds = new Set<string>()
+  private likedPlaylistId: string | null = null
+
+  constructor(ctx: ProviderContext) {
+    this.ctx = ctx
+  }
+
+  private getCred() {
+    return this.ctx.vault.get('kugou')
+  }
+
+  private getAuthTokens(): { userid: string; token: string; cookie: string } {
+    const cred = this.getCred()
+    const cookie = cred?.cookie ?? ''
+    const map = parseCookieHeader(cookie)
+    const userid = cred?.profile?.userId || map.get('KugooID') || map.get('userid') || ''
+    const token = cred?.token || map.get('t') || map.get('token') || ''
+    return { userid, token, cookie }
+  }
+
+  async getAuthStatus(): Promise<AuthStatus> {
+    const cred = this.getCred()
+    if (!cred?.cookie && !cred?.token) {
+      return { source: 'kugou', loggedIn: false }
+    }
+    return {
+      source: 'kugou',
+      loggedIn: true,
+      profile: cred.profile,
+      loginMethod: cred.loginMethod,
+      updatedAt: cred.updatedAt
+    }
+  }
+
+  async startQrLogin(): Promise<QrLoginSession> {
+    const mid = md5Hex(`${Date.now()}-${Math.random()}`)
+    const uuid = md5Hex(`${mid}-vinyl-uuid`)
+    const qs = signKugouWebParams({
+      appid: '1014',
+      clienttime: String(Date.now()),
+      clientver: '8131',
+      dfid: '-',
+      mid,
+      plat: '4',
+      qrcode_txt: 'https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1014&',
+      srcappid: '2919',
+      type: '1',
+      uuid
+    })
+    const url = `https://login-user.kugou.com/v2/qrcode?${qs}`
+    const res = await fetch(url, {
+      headers: { 'User-Agent': KUGOU_UA, Referer: 'https://www.kugou.com/' }
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const json = (await res.json()) as any
+    const qrcodeKey = String(json?.data?.qrcode ?? '')
+    const qrContent = String(json?.data?.qrcode_img ?? '')
+    if (!qrcodeKey) {
+      throw new Error('获取酷狗二维码失败，请点击下方使用官方窗口扫码登录')
+    }
+    const qrDataUrl = qrContent.startsWith('data:image')
+      ? qrContent
+      : await QRCode.toDataURL(
+          `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=1014&qrcode=${encodeURIComponent(qrcodeKey)}`,
+          { width: 240, margin: 2 }
+        )
+    const expiresAt = Date.now() + 180_000
+    this.activeQrSessions.set(qrcodeKey, { qrcodeKey, mid, uuid, expiresAt })
+    return {
+      source: 'kugou',
+      sessionId: qrcodeKey,
+      qrDataUrl,
+      expiresAt,
+      message: '请使用酷狗音乐 App 扫码登录'
+    }
+  }
+
+  async pollQrLogin(sessionId: string): Promise<QrPollResult> {
+    const session = this.activeQrSessions.get(sessionId)
+    if (!session) return { status: 'expired', message: '二维码已失效，请刷新' }
+
+    const qs = signKugouWebParams({
+      appid: '1014',
+      clienttime: String(Date.now()),
+      clientver: '8131',
+      dfid: '-',
+      mid: session.mid,
+      plat: '4',
+      qrcode: session.qrcodeKey,
+      srcappid: '2919',
+      uuid: session.uuid
+    })
+    const res = await fetch(`https://login-user.kugou.com/v2/get_userinfo_qrcode?${qs}`, {
+      headers: { 'User-Agent': KUGOU_UA, Referer: 'https://www.kugou.com/' }
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const json = (await res.json()) as any
+    const status = Number(json?.data?.status ?? -1)
+
+    if (status === 0) {
+      this.activeQrSessions.delete(sessionId)
+      return { status: 'expired', message: '二维码已过期，请重新生成' }
+    }
+    if (status === 1) return { status: 'waiting', message: '等待酷狗音乐 App 扫码...' }
+    if (status === 2) return { status: 'scanned', message: '已扫码，请在手机端确认登录' }
+    if (status === 4) {
+      this.activeQrSessions.delete(sessionId)
+      const data = json.data ?? {}
+      const userid = String(data.userid ?? '')
+      const token = String(data.token ?? '')
+      const profile: AuthUserProfile = {
+        userId: userid,
+        nickname: String(data.nickname ?? '酷狗用户'),
+        avatarUrl: data.pic ? String(data.pic).replace(/^http:/, 'https:') : undefined
+      }
+      const cookie = `KugooID=${userid}; t=${token}`
+      this.ctx.vault.set({
+        source: 'kugou',
+        cookie,
+        token,
+        profile,
+        loginMethod: 'qr',
+        updatedAt: Date.now()
+      })
+      this.ctx.emitLibraryChanged('kugou')
+      return {
+        status: 'confirmed',
+        message: '酷狗音乐登录成功',
+        profile
+      }
+    }
+    return { status: 'error', message: '酷狗扫码校验异常，建议使用内置官方窗口登录' }
+  }
+
+  async openWebLoginFallback(): Promise<AuthStatus> {
+    const captured = await openWebLoginWindow({
+      source: 'kugou',
+      title: '酷狗音乐登录（官方窗口兜底）',
+      url: 'https://www.kugou.com/',
+      cookieDomains: ['kugou.com', '.kugou.com'],
+      isAuthenticated: (map) => Boolean((map.get('t') || map.get('token')) && (map.get('KugooID') || map.get('userid'))),
+      parent: this.ctx.getMainWindow()
+    })
+    const userid = captured.cookieMap.get('KugooID') || captured.cookieMap.get('userid') || ''
+    const token = captured.cookieMap.get('t') || captured.cookieMap.get('token') || ''
+    const profile: AuthUserProfile = {
+      userId: userid,
+      nickname: captured.cookieMap.get('KuGoo') ? '酷狗音乐用户' : `酷狗用户 (${userid.slice(-4)})`
+    }
+    const now = Date.now()
+    this.ctx.vault.set({
+      source: 'kugou',
+      cookie: captured.cookieHeader,
+      token,
+      profile,
+      loginMethod: 'web-fallback',
+      updatedAt: now
+    })
+    this.ctx.emitLibraryChanged('kugou')
+    return {
+      source: 'kugou',
+      loggedIn: true,
+      profile,
+      loginMethod: 'web-fallback',
+      updatedAt: now
+    }
+  }
+
+  async logout(): Promise<void> {
+    this.ctx.vault.delete('kugou')
+    this.ctx.emitLibraryChanged('kugou')
+  }
+
+  async getPlaylists(): Promise<Playlist[]> {
+    const { userid, token, cookie } = this.getAuthTokens()
+    if (!userid || !token) return []
+
+    try {
+      const res = await fetch(
+        `https://cloudlist.service.kugou.com/v1/list/get_list_info?userid=${encodeURIComponent(userid)}&token=${encodeURIComponent(token)}&appid=1014&clientver=11409`,
+        { headers: { 'User-Agent': KUGOU_UA, Cookie: cookie } }
+      )
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const json = (await res.json()) as any
+      const list = json?.data?.info ?? []
+      if (!Array.isArray(list)) return []
+      return list.map((p, idx) => {
+        const isLiked = idx === 0 || String(p.name ?? '').includes('我喜欢')
+        if (isLiked) this.likedPlaylistId = String(p.listid ?? p.global_collection_id ?? idx)
+        const isOwner =
+          isLiked ||
+          Number(p.type ?? 1) === 1 ||
+          String(p.list_create_userid ?? '') === String(userid)
+        return {
+          id: String(p.listid ?? p.global_collection_id ?? idx),
+          source: 'kugou',
+          title: String(p.name ?? '未命名歌单'),
+          creator: String(p.list_create_username ?? ''),
+          coverUrl: isLiked ? LIKED_PLAYLIST_COVER_URL : normalizeKugouCover(p.pic),
+          trackCount: Number(p.count ?? 0),
+          isLikedPlaylist: isLiked,
+          canEdit: isOwner
+        }
+      })
+    } catch {
+      return []
+    }
+  }
+
+  async addTrackToPlaylist(playlist: Playlist, track: Track): Promise<PlaylistMutationResult> {
+    const { userid, token, cookie } = this.getAuthTokens()
+    if (!userid || !token) {
+      return { ok: false, synced: false, message: '请先登录酷狗音乐账号' }
+    }
+    const hash = track.extra?.hash || track.id
+    try {
+      const res = await fetch(
+        `https://cloudlist.service.kugou.com/v2/list/add_file?userid=${encodeURIComponent(userid)}&token=${encodeURIComponent(token)}&listid=${encodeURIComponent(playlist.id)}&appid=1014&clientver=11409`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': KUGOU_UA,
+            Cookie: cookie
+          },
+          body: JSON.stringify({
+            data: [
+              {
+                name: `${track.artist} - ${track.title}`,
+                hash,
+                album_id: Number(track.albumId) || 0,
+                mixsongid: Number(track.extra?.albumAudioId || 0)
+              }
+            ]
+          })
+        }
+      )
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const json = (await res.json()) as any
+      if (json?.status === 1 || json?.error_code === 0) {
+        return {
+          ok: true,
+          synced: true,
+          message: `已添加到酷狗歌单「${playlist.title}」`
+        }
+      }
+      return {
+        ok: false,
+        synced: false,
+        message: json?.error || json?.msg || '酷狗音乐暂不支持当前会话写入该歌单'
+      }
+    } catch {
+      return { ok: false, synced: false, message: '网络异常，添加到酷狗歌单失败' }
+    }
+  }
+
+  async createPlaylist(title: string): Promise<CreatePlaylistResult> {
+    const cleanTitle = title.trim()
+    if (!cleanTitle) return { ok: false, message: '请输入歌单名称' }
+    const { userid, token, cookie } = this.getAuthTokens()
+    if (!userid || !token) {
+      return { ok: false, message: '请先登录酷狗音乐账号' }
+    }
+    try {
+      const res = await fetch(
+        `https://cloudlist.service.kugou.com/v1/list/add_list?userid=${encodeURIComponent(userid)}&token=${encodeURIComponent(token)}&appid=1014&clientver=11409`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'User-Agent': KUGOU_UA,
+            Cookie: cookie
+          },
+          body: JSON.stringify({ name: cleanTitle, type: 1 })
+        }
+      )
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const json = (await res.json()) as any
+      const listId = json?.data?.listid ?? json?.data?.id
+      if ((json?.status === 1 || json?.error_code === 0) && listId) {
+        return {
+          ok: true,
+          playlist: {
+            id: String(listId),
+            source: 'kugou',
+            title: cleanTitle,
+            trackCount: 0,
+            canEdit: true
+          },
+          message: `已创建酷狗歌单「${cleanTitle}」`
+        }
+      }
+      return {
+        ok: false,
+        message: json?.error || json?.msg || '创建酷狗歌单失败，请检查登录状态'
+      }
+    } catch {
+      return { ok: false, message: '网络异常，创建酷狗歌单失败' }
+    }
+  }
+
+  async getPlaylistTracks(playlistId: string): Promise<Track[]> {
+    const { userid, token, cookie } = this.getAuthTokens()
+    if (!userid || !token) return []
+
+    try {
+      const res = await fetch(
+        `https://cloudlist.service.kugou.com/v1/list/get_list_all_file?userid=${encodeURIComponent(userid)}&token=${encodeURIComponent(token)}&listid=${encodeURIComponent(playlistId)}&page=1&pagesize=300&appid=1014`,
+        { headers: { 'User-Agent': KUGOU_UA, Cookie: cookie } }
+      )
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const json = (await res.json()) as any
+      const songs = json?.data?.info ?? []
+      if (!Array.isArray(songs)) return []
+      const localCounts = this.ctx.db.getPlayCountMap('kugou')
+      const isLikedList = Boolean(this.likedPlaylistId && playlistId === this.likedPlaylistId)
+      return songs.map((s) => {
+        const t = mapKugouTrack(s)
+        t.playCount = localCounts.get(t.id) ?? 0
+        t.liked = isLikedList ? true : this.likedTrackIds.has(t.id)
+        if (isLikedList) this.likedTrackIds.add(t.id)
+        return t
+      })
+    } catch {
+      return []
+    }
+  }
+
+  async getAlbumShelf(): Promise<AlbumShelfResult> {
+    const { userid, token } = this.getAuthTokens()
+    if (!userid || !token) {
+      return {
+        source: 'kugou',
+        visibleAlbums: [],
+        hiddenAlbums: [],
+        totalCount: 0,
+        maxDefaultCount: 30
+      }
+    }
+
+    const playCountMap = this.ctx.db.getPlayCountMap('kugou')
+    const likedTracks: Track[] = []
+    try {
+      const playlists = await this.getPlaylists()
+      const liked = playlists.find((p) => p.isLikedPlaylist) ?? playlists[0]
+      if (liked) {
+        likedTracks.push(...(await this.getPlaylistTracks(liked.id)))
+      }
+    } catch {
+      // ignore
+    }
+
+    return buildRankedAlbumShelf({
+      source: 'kugou',
+      collectedAlbums: [],
+      likedTracks,
+      playCountMap
+    })
+  }
+
+  async getAlbumDetail(albumId: string, hintAlbum?: Album): Promise<Album | null> {
+    try {
+      const [infoRes, songsRes] = await Promise.all([
+        fetch(`https://mobilecdn.kugou.com/api/v3/album/info?albumid=${encodeURIComponent(albumId)}`, {
+          headers: { 'User-Agent': KUGOU_UA }
+        }),
+        fetch(
+          `https://mobilecdn.kugou.com/api/v3/album/song?albumid=${encodeURIComponent(albumId)}&page=1&pagesize=100`,
+          { headers: { 'User-Agent': KUGOU_UA } }
+        )
+      ])
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const infoJson = (await infoRes.json()) as any
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const songsJson = (await songsRes.json()) as any
+      const info = infoJson?.data
+      const rawSongs = songsJson?.data?.info ?? []
+      const localCounts = this.ctx.db.getPlayCountMap('kugou')
+      const tracks: Track[] = Array.isArray(rawSongs)
+        ? rawSongs.map((s) => {
+            const t = mapKugouTrack({
+              ...s,
+              album_id: albumId,
+              album_name: info?.albumname ?? hintAlbum?.title,
+              img: info?.imgurl ?? hintAlbum?.coverUrl
+            })
+            t.playCount = localCounts.get(t.id) ?? 0
+            t.liked = this.likedTrackIds.has(t.id)
+            return t
+          })
+        : []
+
+      return {
+        id: albumId,
+        source: 'kugou',
+        title: String(info?.albumname ?? hintAlbum?.title ?? '未知专辑'),
+        artist: String(info?.singername ?? hintAlbum?.artist ?? '未知艺术家'),
+        coverUrl: normalizeKugouCover(info?.imgurl) ?? hintAlbum?.coverUrl,
+        year: info?.publishtime ? Number(String(info.publishtime).slice(0, 4)) || undefined : hintAlbum?.year,
+        trackCount: tracks.length || Number(info?.songcount ?? hintAlbum?.trackCount ?? 0),
+        totalPlayCount: hintAlbum?.totalPlayCount ?? tracks.reduce((s, t) => s + (t.playCount ?? 0), 0),
+        collectedTrackCount: hintAlbum?.collectedTrackCount ?? tracks.length,
+        tracks
+      }
+    } catch {
+      return hintAlbum ?? null
+    }
+  }
+
+  async search(keyword: string): Promise<SearchResult> {
+    const q = keyword.trim()
+    if (!q) return { source: 'kugou', keyword, albums: [], tracks: [], playlists: [] }
+
+    const [songRes, albumRes, playlistRes] = await Promise.allSettled([
+      fetch(
+        `https://mobilecdn.kugou.com/api/v3/search/song?format=json&keyword=${encodeURIComponent(q)}&page=1&pagesize=25`,
+        { headers: { 'User-Agent': KUGOU_UA } }
+      ).then((r) => r.json()),
+      fetch(
+        `https://mobilecdn.kugou.com/api/v3/search/album?format=json&keyword=${encodeURIComponent(q)}&page=1&pagesize=20`,
+        { headers: { 'User-Agent': KUGOU_UA } }
+      ).then((r) => r.json()),
+      fetch(
+        `https://mobilecdn.kugou.com/api/v3/search/special?format=json&keyword=${encodeURIComponent(q)}&page=1&pagesize=20`,
+        { headers: { 'User-Agent': KUGOU_UA } }
+      ).then((r) => r.json())
+    ])
+
+    const tracks: Track[] = []
+    if (songRes.status === 'fulfilled') {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const list = (songRes.value as any)?.data?.info ?? []
+      if (Array.isArray(list)) {
+        tracks.push(
+          ...list.map((raw) => {
+            const t = mapKugouTrack(raw)
+            t.liked = this.likedTrackIds.has(t.id)
+            return t
+          })
+        )
+      }
+    }
+
+    const albums: Album[] = []
+    if (albumRes.status === 'fulfilled') {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const list = (albumRes.value as any)?.data?.info ?? []
+      if (Array.isArray(list)) {
+        for (const a of list) {
+          albums.push({
+            id: String(a.albumid),
+            source: 'kugou',
+            title: String(a.albumname ?? '未知专辑'),
+            artist: String(a.singername ?? '未知艺术家'),
+            coverUrl: normalizeKugouCover(a.imgurl),
+            year: a.publishtime ? Number(String(a.publishtime).slice(0, 4)) || undefined : undefined,
+            trackCount: Number(a.songcount ?? 0),
+            totalPlayCount: 0,
+            collectedTrackCount: 0
+          })
+        }
+      }
+    }
+
+    const playlists: Playlist[] = []
+    if (playlistRes.status === 'fulfilled') {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const list = (playlistRes.value as any)?.data?.info ?? []
+      if (Array.isArray(list)) {
+        for (const p of list) {
+          playlists.push({
+            id: String(p.specialid ?? ''),
+            source: 'kugou',
+            title: String(p.specialname ?? '未知歌单'),
+            creator: String(p.nickname ?? ''),
+            coverUrl: normalizeKugouCover(p.imgurl),
+            trackCount: Number(p.songcount ?? 0)
+          })
+        }
+      }
+    }
+
+    const artistMap = new Map<string, ArtistSummary>()
+    const addArtist = (rawName: string, cover?: string, isAlbum = false) => {
+      for (const part of rawName.split(/\s*(?:\/|&|,|、)\s*/)) {
+        const name = part.trim()
+        if (!name || name === '未知艺术家') continue
+        const key = name.toLowerCase()
+        const existing = artistMap.get(key)
+        if (existing) {
+          if (isAlbum) existing.albumCount = (existing.albumCount ?? 0) + 1
+          else existing.trackCount = (existing.trackCount ?? 0) + 1
+          if (!existing.avatarUrl && cover) existing.avatarUrl = cover
+        } else {
+          artistMap.set(key, {
+            id: `kugou-artist-${name}`,
+            source: 'kugou',
+            name,
+            avatarUrl: cover,
+            albumCount: isAlbum ? 1 : 0,
+            trackCount: isAlbum ? 0 : 1
+          })
+        }
+      }
+    }
+    for (const a of albums) addArtist(a.artist, a.coverUrl, true)
+    for (const t of tracks) addArtist(t.artist, t.coverUrl, false)
+    const qLower = q.toLowerCase()
+    const artists = Array.from(artistMap.values())
+      .sort((a, b) => {
+        const ma = a.name.toLowerCase().includes(qLower) ? 1 : 0
+        const mb = b.name.toLowerCase().includes(qLower) ? 1 : 0
+        if (ma !== mb) return mb - ma
+        return (b.trackCount ?? 0) + (b.albumCount ?? 0) * 2 - ((a.trackCount ?? 0) + (a.albumCount ?? 0) * 2)
+      })
+      .slice(0, 18)
+
+    return { source: 'kugou', keyword: q, albums, tracks, artists, playlists }
+  }
+
+  async resolveStreamUrl(track: Track, requestedQuality: AudioQuality): Promise<StreamResolution> {
+    const { cookie } = this.getAuthTokens()
+    const hashCandidates: Array<{ quality: AudioQuality; hash: string }> = []
+    if (requestedQuality === 'hires' && track.extra?.highHash) {
+      hashCandidates.push({ quality: 'hires', hash: track.extra.highHash })
+    }
+    if ((requestedQuality === 'hires' || requestedQuality === 'lossless') && track.extra?.sqhash) {
+      hashCandidates.push({ quality: 'lossless', hash: track.extra.sqhash })
+    }
+    if (requestedQuality !== 'standard' && track.extra?.hash320) {
+      hashCandidates.push({ quality: 'high', hash: track.extra.hash320 })
+    }
+    hashCandidates.push({ quality: 'standard', hash: track.extra?.hash || track.id })
+
+    for (const candidate of hashCandidates) {
+      if (!candidate.hash) continue
+      try {
+        const res = await fetch(
+          `https://wwwapi.kugou.com/yy/index.php?r=play/getdata&hash=${encodeURIComponent(candidate.hash)}&album_id=${encodeURIComponent(track.albumId)}`,
+          {
+            headers: {
+              'User-Agent': KUGOU_UA,
+              Referer: 'https://www.kugou.com/',
+              Cookie: cookie || 'kg_mid=vinylplayerkugoumid'
+            }
+          }
+        )
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const json = (await res.json()) as any
+        const playUrl = json?.data?.play_url || json?.data?.play_backup_url
+        if (playUrl) {
+          const rawUrl = String(playUrl)
+          const extMatch = /\.([a-z0-9]+)(?:\?|$)/i.exec(rawUrl)
+          const probed = await streamProxy.probeAndRegister(
+            [rawUrl, rawUrl.replace(/^http:/, 'https:')],
+            {
+              headers: {
+                'User-Agent': KUGOU_UA,
+                Referer: 'https://www.kugou.com/',
+                ...(cookie ? { Cookie: cookie } : {})
+              },
+              fallbackMime: extToAudioMime(extMatch?.[1])
+            }
+          )
+          if (probed) {
+            const isPreview = Number(json?.data?.is_free_part ?? 0) === 1
+            return {
+              url: probed.proxyUrl,
+              actualQuality: candidate.quality,
+              requestedQuality,
+              bitrate: json?.data?.bitrate ? Number(json.data.bitrate) * 1000 : undefined,
+              isPreviewOnly: isPreview,
+              notice: isPreview ? '当前酷狗账号权限下该曲目仅支持试听片段' : undefined
+            }
+          }
+        }
+      } catch {
+        // try next hash
+      }
+    }
+
+    throw new Error('无法获取该酷狗曲目的可播放音频流（请确认账号已登录且具备对应权限）')
+  }
+
+  async getLyrics(track: Track): Promise<LyricResult> {
+    const hash = track.extra?.hash || track.id
+    const cacheKey = `kugou::${hash}`
+    const cached = this.ctx.cache.getLyric(cacheKey)
+    if (cached) {
+      return { lines: parseLrc(cached), raw: cached, source: 'cache' }
+    }
+
+    try {
+      const searchRes = await fetch(
+        `https://krcs.kugou.com/search?ver=1&man=yes&client=mobi&keyword=${encodeURIComponent(`${track.artist} - ${track.title}`)}&hash=${encodeURIComponent(hash)}`,
+        { headers: { 'User-Agent': KUGOU_UA } }
+      )
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const searchJson = (await searchRes.json()) as any
+      const first = searchJson?.candidates?.[0]
+      if (!first?.id || !first?.accesskey) return { lines: [], source: 'none' }
+
+      const dlRes = await fetch(
+        `https://krcs.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(first.id)}&accesskey=${encodeURIComponent(first.accesskey)}&fmt=lrc&charset=utf8`,
+        { headers: { 'User-Agent': KUGOU_UA } }
+      )
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const dlJson = (await dlRes.json()) as any
+      if (dlJson?.content) {
+        const lrc = Buffer.from(String(dlJson.content), 'base64').toString('utf-8')
+        this.ctx.cache.putLyric(cacheKey, lrc)
+        return { lines: parseLrc(lrc), raw: lrc, source: 'online' }
+      }
+    } catch {
+      // ignore
+    }
+    return { lines: [], source: 'none' }
+  }
+
+  async getArtistDetail(artistName: string): Promise<ArtistDetail | null> {
+    const cleanName = artistName.trim()
+    if (!cleanName) return null
+    try {
+      const res = await this.search(cleanName)
+      const norm = cleanName.toLowerCase()
+      const matchedTracks = res.tracks.filter((t) => t.artist.toLowerCase().includes(norm))
+      const matchedAlbums = res.albums
+        .filter((a) => a.artist.toLowerCase().includes(norm))
+        .sort((a, b) => (b.year ?? 0) - (a.year ?? 0))
+      const tracks = matchedTracks.length > 0 ? matchedTracks : res.tracks
+      const albums = matchedAlbums.length > 0 ? matchedAlbums : res.albums
+      return {
+        id: `kugou-artist-${cleanName}`,
+        source: 'kugou',
+        name: cleanName,
+        avatarUrl: albums[0]?.coverUrl ?? tracks[0]?.coverUrl,
+        bio: `${cleanName} · 酷狗曲库精选热门单曲与发行专辑。`,
+        hotTracks: tracks.slice(0, 30),
+        albums
+      }
+    } catch {
+      return null
+    }
+  }
+
+  async getExploreFeed(refreshSeed = 0): Promise<ExploreFeed> {
+    const dateLabel = getTodayDateLabel()
+    const auth = await this.getAuthStatus()
+    if (!auth.loggedIn) {
+      return {
+        source: 'kugou',
+        generatedAt: Date.now(),
+        dateLabel,
+        guessYouLike: [],
+        daily30: [],
+        top30Days: [],
+        similarTracks: [],
+        similarPlaylists: [],
+        tasteProfile: { topArtists: [], topGenres: [], similarArtists: [], summary: '' }
+      }
+    }
+
+    const playlists = await this.getPlaylists().catch(() => [] as Playlist[])
+    const liked = playlists.find((p) => p.isLikedPlaylist) ?? playlists[0]
+    const likedTracks = liked ? await this.getPlaylistTracks(liked.id).catch(() => [] as Track[]) : []
+    const recentRows = this.ctx.db.getRecentPlayCounts('kugou', 30)
+    const allCounts = this.ctx.db.getPlayCountMap('kugou')
+
+    const likedById = new Map(likedTracks.map((t) => [t.id, t]))
+    let top30Days: Track[] = []
+    for (const row of recentRows) {
+      const found = likedById.get(row.trackId)
+      if (found) top30Days.push({ ...found, playCount: row.count })
+    }
+    if (top30Days.length < 10) {
+      top30Days = dedupeTracks([...top30Days, ...likedTracks.slice(0, 20)]).slice(0, 20)
+    }
+
+    const tasteProfile = analyzeTasteProfile(likedTracks, allCounts)
+    const queries = seededShuffle(
+      [...tasteProfile.similarArtists.slice(0, 3), ...tasteProfile.topArtists.slice(0, 2)],
+      `${dateLabel}::kg::${refreshSeed}`
+    ).slice(0, 3)
+
+    const results = await Promise.all(queries.map((q) => this.search(q).catch(() => null)))
+    const discoveredTracks: Track[] = []
+    for (const r of results) {
+      if (r?.tracks) discoveredTracks.push(...r.tracks.slice(0, 12))
+    }
+
+    const likedKeys = new Set(likedTracks.map(trackDedupKey))
+    const freshDiscovered = discoveredTracks.filter((t) => !likedKeys.has(trackDedupKey(t)))
+
+    const guessYouLike = dedupeTracks([
+      ...seededShuffle(freshDiscovered, `${dateLabel}::kg-g::${refreshSeed}`),
+      ...seededShuffle(likedTracks, `${dateLabel}::kg-gl::${refreshSeed}`)
+    ]).slice(0, 18)
+
+    const daily30 = dedupeTracks([
+      ...seededShuffle(freshDiscovered, `${dateLabel}::kg-d::${refreshSeed}`).slice(0, 18),
+      ...seededShuffle(likedTracks, `${dateLabel}::kg-dl::${refreshSeed}`)
+    ]).slice(0, 30)
+
+    const similarTracks = dedupeTracks(
+      seededShuffle(freshDiscovered, `${dateLabel}::kg-s::${refreshSeed}`)
+    ).slice(0, 20)
+
+    return {
+      source: 'kugou',
+      generatedAt: Date.now(),
+      dateLabel,
+      guessYouLike,
+      daily30,
+      top30Days,
+      similarTracks,
+      similarPlaylists: playlists.filter((p) => !p.isLikedPlaylist).slice(0, 8),
+      tasteProfile
+    }
+  }
+
+  async getGuessYouLikeBatch(excludeSongIds: string[] = []): Promise<Track[]> {
+    const feed = await this.getExploreFeed(Math.floor(Math.random() * 1000))
+    const excludeSet = new Set(excludeSongIds)
+    return dedupeTracks([...feed.guessYouLike, ...feed.similarTracks])
+      .filter((t) => !excludeSet.has(t.id))
+      .slice(0, 12)
+  }
+}
