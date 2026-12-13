@@ -211,7 +211,7 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({ open, onClose }) =
             )}
 
             {/* Primary Download Action */}
-            <div className="relative z-10 mt-6">
+            <div className="relative z-10 mt-6 space-y-2.5">
               <button
                 type="button"
                 onClick={handleTriggerDownload}
@@ -220,6 +220,11 @@ export const DownloadModal: React.FC<DownloadModalProps> = ({ open, onClose }) =
                 <Download className="h-4 w-4" />
                 <span>立即下载 {edition.title}</span>
               </button>
+              {edition.downloadUrl.trim() && (
+                <p className="text-center text-[11px] text-zinc-500">
+                  夸克网盘高速下载通道 · 点击后将在新标签页打开获取安装包
+                </p>
+              )}
             </div>
           </motion.div>
         </motion.div>
