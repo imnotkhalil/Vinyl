@@ -11,8 +11,8 @@
 高透液态玻璃与拟物黑胶唱盘融合的 Windows 沉浸式桌面音乐播放器
 
 <p>
-  <a href="https://vinyl.edgeone.run">
-    <img src="https://img.shields.io/badge/官方网站-vinyl.edgeone.run-F97316?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Official Website" />
+  <a href="https://vinylplayer.top">
+    <img src="https://img.shields.io/badge/官方网站-vinylplayer.top-F97316?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Official Website" />
   </a>
   <a href="https://github.com/imnotkhalil/Vinyl/releases">
     <img src="https://img.shields.io/github/v/release/imnotkhalil/Vinyl?style=for-the-badge&label=Release&color=18181B" alt="GitHub Release" />
@@ -40,7 +40,7 @@
 
 > [!IMPORTANT]
 > **唯一官方入口与下载渠道**
-> - **官方网站**：<https://vinyl.edgeone.run>
+> - **官方网站**：<https://vinylplayer.top>
 > - **开源仓库**：<https://github.com/imnotkhalil/Vinyl>
 > - **安装包发布**：请仅通过本仓库 [GitHub Releases](https://github.com/imnotkhalil/Vinyl/releases) 或官网内置的 [夸克网盘通道](https://pan.quark.cn/s/45626e1df5c1) 获取，请勿从不明第三方下载站获取修改版安装包。
 
@@ -60,7 +60,7 @@
 
 | 下载通道 | 适用网络 | 文件说明 | 直达入口 |
 | :--- | :--- | :--- | :--- |
-| **官方网站** | 国内免代理直连 | 完整交互式官网演示、校验信息与最新版本入口 | [前往 vinyl.edgeone.run](https://vinyl.edgeone.run) |
+| **官方网站** | 国内免代理直连 | 完整交互式官网演示、校验信息与最新版本入口 | [前往 vinylplayer.top](https://vinylplayer.top) |
 | **夸克网盘** | 国内高速下载（推荐） | Windows 标准安装版（`134.4 MB`） | [前往夸克网盘下载](https://pan.quark.cn/s/45626e1df5c1) |
 | **GitHub Releases** | 全球直链 / 开源归档 | 官方发布安装包与版本更新记录 | [前往 Releases 页面](https://github.com/imnotkhalil/Vinyl/releases) |
 
