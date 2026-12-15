@@ -42,7 +42,7 @@
 > **唯一官方入口与下载渠道**
 > - **官方网站**：<https://vinylplayer.top>
 > - **开源仓库**：<https://github.com/imnotkhalil/Vinyl>
-> - **安装包发布**：请仅通过本仓库 [GitHub Releases](https://github.com/imnotkhalil/Vinyl/releases) 或官网内置的 [夸克网盘通道](https://pan.quark.cn/s/45626e1df5c1) 获取，请勿从不明第三方下载站获取修改版安装包。
+> - **安装包发布**：请仅通过本仓库 [GitHub Releases](https://github.com/imnotkhalil/Vinyl/releases) 或官网内置的 [夸克网盘通道](https://pan.quark.cn/s/8c6ef160eb64) 获取，请勿从不明第三方下载站获取修改版安装包。
 
 ---
 
@@ -61,7 +61,7 @@
 | 下载通道 | 适用网络 | 文件说明 | 直达入口 |
 | :--- | :--- | :--- | :--- |
 | **官方网站** | 国内免代理直连 | 完整交互式官网演示、校验信息与最新版本入口 | [前往 vinylplayer.top](https://vinylplayer.top) |
-| **夸克网盘** | 国内高速下载（推荐） | Windows 标准安装版（`134.4 MB`） | [前往夸克网盘下载](https://pan.quark.cn/s/45626e1df5c1) |
+| **夸克网盘** | 国内高速下载（推荐） | Windows 标准安装版 / 绿色便携版（`v1.4.0`） | [前往夸克网盘下载](https://pan.quark.cn/s/8c6ef160eb64) |
 | **GitHub Releases** | 全球直链 / 开源归档 | 官方发布安装包与版本更新记录 | [前往 Releases 页面](https://github.com/imnotkhalil/Vinyl/releases) |
 
 <details>
@@ -71,8 +71,8 @@
 
 | 版本形态 | 文件体积 | SHA-256 校验值 |
 | :--- | :--- | :--- |
-| Windows 标准安装版（推荐） | `134.4 MB` | `50B1C439DB06E82D3E013F7C052A3DCBCDF7120CD9765C583EEDCD5F279C2C5D` |
-| Windows 绿色便携版 | `117.9 MB` | `6807EB1FE7A4DF98DAABFD4BA14E7B7E5307DE2F7BDF6DF0D5A7941492E98E33` |
+| Windows 标准安装版（推荐） | `134.5 MB` | `6358D569405D8A185538B396916869071BB87B03EA52839E9813968BCF96E6A6` |
+| Windows 绿色便携版 | `118.0 MB` | `21385AC3FF42B9D50D72F76B1C27DB54B9B80A33A0DB5D13EEA85CB4435B8164` |
 
 </details>
 

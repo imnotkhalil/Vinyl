@@ -26,20 +26,20 @@ export const SITE_CONFIG = {
       badge: '推荐安装',
       title: 'Windows 标准安装版',
       subtitle: '自动配置桌面快捷方式、系统文件关联与原生 WinRT 高清媒体控制桥',
-      fileName: 'Vinyl-x64-Setup.exe',
-      size: '134.4 MB',
-      sha256: '50B1C439DB06E82D3E013F7C052A3DCBCDF7120CD9765C583EEDCD5F279C2C5D',
-      downloadUrl: 'https://pan.quark.cn/s/45626e1df5c1'
+      fileName: 'Vinyl-1.4.0-x64-Setup.exe',
+      size: '134.5 MB',
+      sha256: '6358D569405D8A185538B396916869071BB87B03EA52839E9813968BCF96E6A6',
+      downloadUrl: 'https://pan.quark.cn/s/8c6ef160eb64'
     },
     {
       id: 'portable',
       badge: '绿色免装',
       title: 'Windows 便携独立版',
       subtitle: '解压即用、零注册表写入，适合放入移动固态硬盘随身携带',
-      fileName: 'Vinyl-x64-Portable.exe',
-      size: '117.9 MB',
-      sha256: '6807EB1FE7A4DF98DAABFD4BA14E7B7E5307DE2F7BDF6DF0D5A7941492E98E33',
-      downloadUrl: 'https://pan.quark.cn/s/45626e1df5c1'
+      fileName: 'Vinyl-1.4.0-x64-Portable.exe',
+      size: '118.0 MB',
+      sha256: '21385AC3FF42B9D50D72F76B1C27DB54B9B80A33A0DB5D13EEA85CB4435B8164',
+      downloadUrl: 'https://pan.quark.cn/s/8c6ef160eb64'
     }
   ] as DownloadEdition[]
 }
