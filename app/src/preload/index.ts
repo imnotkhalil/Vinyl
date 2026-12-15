@@ -8,6 +8,7 @@ import type {
   AuthStatus,
   CacheStats,
   CreatePlaylistResult,
+  CustomSourceConfig,
   DesktopLyricsSettings,
   DesktopLyricsSnapshot,
   ExploreFeed,
@@ -186,13 +187,19 @@ const vinylAPI = {
   // Auth
   getAuthStatus: (source: OnlineSource): Promise<AuthStatus> =>
     ipcRenderer.invoke('auth:getStatus', source),
-  startQrLogin: (source: OnlineSource): Promise<QrLoginSession> =>
-    ipcRenderer.invoke('auth:startQr', source),
+  startQrLogin: (source: OnlineSource, variant?: string): Promise<QrLoginSession> =>
+    ipcRenderer.invoke('auth:startQr', source, variant),
   pollQrLogin: (source: OnlineSource, sessionId: string): Promise<QrPollResult> =>
     ipcRenderer.invoke('auth:pollQr', source, sessionId),
   openWebLoginFallback: (source: OnlineSource): Promise<AuthStatus> =>
     ipcRenderer.invoke('auth:webFallback', source),
   logout: (source: OnlineSource): Promise<void> => ipcRenderer.invoke('auth:logout', source),
+  getCustomSourceConfig: (): Promise<CustomSourceConfig | null> =>
+    ipcRenderer.invoke('customSource:getConfig'),
+  saveCustomSourceConfig: (
+    config: CustomSourceConfig
+  ): Promise<{ ok: boolean; message: string; status: AuthStatus }> =>
+    ipcRenderer.invoke('customSource:saveConfig', config),
 
   // Settings & Cache
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),

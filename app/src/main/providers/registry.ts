@@ -1,8 +1,13 @@
 import type { MusicSource, OnlineSource } from '../../shared/types'
+import { AppleMusicProvider } from './appleMusicProvider'
+import { BodianProvider } from './bodianProvider'
+import { CustomSourceProvider } from './customSourceProvider'
 import { KugouProvider } from './kugouProvider'
 import { LocalProvider } from './localProvider'
 import { NeteaseProvider } from './neteaseProvider'
+import { QishuiProvider } from './qishuiProvider'
 import { QQMusicProvider } from './qqMusicProvider'
+import { SpotifyProvider } from './spotifyProvider'
 import type { MusicProvider, OnlineMusicProvider, ProviderContext } from './types'
 
 export class ProviderRegistry {
@@ -10,12 +15,22 @@ export class ProviderRegistry {
   readonly netease: NeteaseProvider
   readonly qq: QQMusicProvider
   readonly kugou: KugouProvider
+  readonly spotify: SpotifyProvider
+  readonly qishui: QishuiProvider
+  readonly bodian: BodianProvider
+  readonly apple: AppleMusicProvider
+  readonly custom: CustomSourceProvider
 
   constructor(ctx: ProviderContext) {
     this.local = new LocalProvider(ctx)
     this.netease = new NeteaseProvider(ctx)
     this.qq = new QQMusicProvider(ctx)
     this.kugou = new KugouProvider(ctx)
+    this.spotify = new SpotifyProvider(ctx)
+    this.qishui = new QishuiProvider(ctx)
+    this.bodian = new BodianProvider(ctx)
+    this.apple = new AppleMusicProvider(ctx)
+    this.custom = new CustomSourceProvider(ctx)
   }
 
   get(source: MusicSource): MusicProvider {
@@ -28,6 +43,16 @@ export class ProviderRegistry {
         return this.qq
       case 'kugou':
         return this.kugou
+      case 'spotify':
+        return this.spotify
+      case 'qishui':
+        return this.qishui
+      case 'bodian':
+        return this.bodian
+      case 'apple':
+        return this.apple
+      case 'custom':
+        return this.custom
     }
   }
 
@@ -39,6 +64,16 @@ export class ProviderRegistry {
         return this.qq
       case 'kugou':
         return this.kugou
+      case 'spotify':
+        return this.spotify
+      case 'qishui':
+        return this.qishui
+      case 'bodian':
+        return this.bodian
+      case 'apple':
+        return this.apple
+      case 'custom':
+        return this.custom
     }
   }
 

@@ -1,6 +1,4 @@
 import React, {
-  Suspense,
-  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -37,19 +35,28 @@ import { useAppStore, type OpenDetailOrigin } from '../store/useAppStore'
 import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/windowVisibility'
 import { extractPaletteFromUrl } from '../utils/colorExtractor'
 import { CoverArt } from './CoverArt'
+import { ColorWheelView, buildColorWheelTheme } from './ColorWheelView'
+import { ExploreView } from './ExploreView'
 import { VinylLogo } from './VinylLogo'
 
-const ColorWheelView = lazy(() =>
-  import('./ColorWheelView').then((m) => ({ default: m.ColorWheelView }))
-)
-const ExploreView = lazy(() => import('./ExploreView').then((m) => ({ default: m.ExploreView })))
-
 const WINDOW_RADIUS = 8
+
+const SHELF_TAB_INDEX: Record<ShelfTab, number> = {
+  albums: 0,
+  playlists: 1,
+  colorwheel: 2,
+  explore: 3
+}
 
 const SOURCE_TITLES: Record<OnlineSource, string> = {
   netease: '网易云音乐',
   qq: 'QQ音乐',
-  kugou: '酷狗音乐'
+  kugou: '酷狗音乐',
+  spotify: 'Spotify',
+  qishui: '汽水音乐',
+  bodian: '波点音乐',
+  apple: 'Apple Music',
+  custom: '自定义音源'
 }
 
 const COVER_PALETTE_CACHE = new Map<string, PaletteTheme>()
@@ -1249,25 +1256,61 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
   const [shelfQuery, setShelfQuery] = useState('')
   const [albumRouletteSignal, setAlbumRouletteSignal] = useState(0)
   const [albumRouletteActive, setAlbumRouletteActive] = useState(false)
-  const [ambientPalette, setAmbientPalette] = useState<PaletteTheme>(
-    () => shelfReturnOrigin?.palette ?? (currentTrack ? playerPalette : DEFAULT_PALETTE)
-  )
+  const [tabPalettes, setTabPalettes] = useState<Record<ShelfTab, PaletteTheme>>(() => ({
+    albums: shelfReturnOrigin?.palette ?? (currentTrack ? playerPalette : DEFAULT_PALETTE),
+    playlists: {
+      ...DEFAULT_PALETTE,
+      bgPrimary: '#1e2742',
+      bgSecondary: '#12182b',
+      bgTertiary: '#090d1a',
+      accent: '#7c8cf8',
+      meshColors: ['#2c3a66', '#161f3a', '#4a5a9c', '#0d1326', '#7c8cf8']
+    },
+    colorwheel: buildColorWheelTheme(218, false),
+    explore: {
+      ...DEFAULT_PALETTE,
+      bgPrimary: '#2a2018',
+      bgSecondary: '#191310',
+      bgTertiary: '#0d0a09',
+      accent: '#e0a96d',
+      meshColors: ['#443022', '#201713', '#6e4c32', '#120d0b', '#e0a96d']
+    }
+  }))
+  const ambientPalette = tabPalettes[space.shelfTab] ?? tabPalettes.albums
   const [veilPalette, setVeilPalette] = useState<PaletteTheme | null>(
     shelfReturnOrigin?.palette ?? null
   )
   const [leavingTab, setLeavingTab] = useState<ShelfTab | null>(null)
+  const [tabDir, setTabDir] = useState<'forward' | 'backward' | null>(null)
   const lastShelfTabRef = useRef<ShelfTab>(space.shelfTab)
   if (lastShelfTabRef.current !== space.shelfTab) {
     const prevTab = lastShelfTabRef.current
     lastShelfTabRef.current = space.shelfTab
+    setTabDir(SHELF_TAB_INDEX[space.shelfTab] >= SHELF_TAB_INDEX[prevTab] ? 'forward' : 'backward')
     setLeavingTab(prevTab)
   }
   useEffect(() => {
     if (!leavingTab) return
-    const timer = window.setTimeout(() => setLeavingTab(null), 380)
+    const timer = window.setTimeout(() => {
+      setLeavingTab(null)
+      setTabDir(null)
+    }, 430)
     return () => window.clearTimeout(timer)
   }, [leavingTab])
   const isTabMounted = (tab: ShelfTab): boolean => space.shelfTab === tab || leavingTab === tab
+  const paneClass = (tab: ShelfTab): string => {
+    if (space.shelfTab === tab) {
+      if (tabDir === 'forward') return 'shelf-tab-pane is-active is-enter-from-right'
+      if (tabDir === 'backward') return 'shelf-tab-pane is-active is-enter-from-left'
+      return 'shelf-tab-pane is-active'
+    }
+    if (leavingTab === tab) {
+      return tabDir === 'forward'
+        ? 'shelf-tab-pane is-leaving is-exit-to-left'
+        : 'shelf-tab-pane is-leaving is-exit-to-right'
+    }
+    return 'shelf-tab-pane is-off-right'
+  }
 
   const displayedAlbums: Album[] = useMemo(() => {
     const shelf = space.shelf
@@ -1304,27 +1347,47 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
     [space.playlists]
   )
 
-  // Dynamically extract vivid gallery ambient palette from whichever album sits in the center spotlight
-  const latestAuraUrlRef = useRef<string | null>(null)
-  const handleFocusItemChange = useCallback((item: CoverFlowItem | null) => {
-    const url = item?.coverUrl
-    if (!url) return
-    latestAuraUrlRef.current = url
-    const cached = COVER_PALETTE_CACHE.get(url)
-    if (cached) {
-      setAmbientPalette(cached)
-      return
-    }
-    void extractPaletteFromUrl(url).then((p) => {
-      if (COVER_PALETTE_CACHE.size >= 64 && !COVER_PALETTE_CACHE.has(url)) {
-        const oldest = COVER_PALETTE_CACHE.keys().next().value
-        if (oldest) COVER_PALETTE_CACHE.delete(oldest)
+  // Independent per-tab ambient palette extraction so each of the 4 tabs keeps its own preserved color
+  const latestAuraUrlByTabRef = useRef<{ albums: string | null; playlists: string | null }>({
+    albums: null,
+    playlists: null
+  })
+  const updateTabPaletteFromCover = useCallback(
+    (tab: 'albums' | 'playlists', item: CoverFlowItem | null) => {
+      const url = item?.coverUrl
+      if (!url) return
+      latestAuraUrlByTabRef.current[tab] = url
+      const cached = COVER_PALETTE_CACHE.get(url)
+      if (cached) {
+        setTabPalettes((prev) => (prev[tab] === cached ? prev : { ...prev, [tab]: cached }))
+        return
       }
-      COVER_PALETTE_CACHE.set(url, p)
-      if (latestAuraUrlRef.current === url) {
-        setAmbientPalette(p)
-      }
-    })
+      void extractPaletteFromUrl(url).then((p) => {
+        if (COVER_PALETTE_CACHE.size >= 64 && !COVER_PALETTE_CACHE.has(url)) {
+          const oldest = COVER_PALETTE_CACHE.keys().next().value
+          if (oldest) COVER_PALETTE_CACHE.delete(oldest)
+        }
+        COVER_PALETTE_CACHE.set(url, p)
+        if (latestAuraUrlByTabRef.current[tab] === url) {
+          setTabPalettes((prev) => ({ ...prev, [tab]: p }))
+        }
+      })
+    },
+    []
+  )
+  const handleAlbumFocusItemChange = useCallback(
+    (item: CoverFlowItem | null) => updateTabPaletteFromCover('albums', item),
+    [updateTabPaletteFromCover]
+  )
+  const handlePlaylistFocusItemChange = useCallback(
+    (item: CoverFlowItem | null) => updateTabPaletteFromCover('playlists', item),
+    [updateTabPaletteFromCover]
+  )
+  const handleColorWheelPaletteChange = useCallback((p: PaletteTheme) => {
+    setTabPalettes((prev) => ({ ...prev, colorwheel: p }))
+  }, [])
+  const handleExplorePaletteChange = useCallback((p: PaletteTheme) => {
+    setTabPalettes((prev) => ({ ...prev, explore: p }))
   }, [])
 
   useEffect(() => {
@@ -1410,9 +1473,11 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
 
   return (
     <section className="shelf-scene cf-gallery-scene">
-      {/* Vivid Chromatic Gallery Ambient Aura smoothly cross-fading to the focused center album */}
+      {/* Vivid Chromatic Gallery Ambient Aura — independent & preserved per tab, seamless top-to-bottom */}
       <div
-        className="cf-ambient-aura"
+        className={`cf-ambient-aura ${
+          space.shelfTab === 'colorwheel' || space.shelfTab === 'explore' ? 'is-fullbleed' : ''
+        }`}
         style={
           {
             '--cf-aura-1': ambientPalette.meshColors?.[0] || ambientPalette.bgPrimary,
@@ -1631,10 +1696,7 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
         <div className="shelf-switch-stage">
           {/* Albums Cover Flow Pane */}
           {isTabMounted('albums') && (
-            <div
-              className={`shelf-tab-pane ${space.shelfTab === 'albums' ? 'is-active' : 'is-off-left'}`}
-              aria-hidden={space.shelfTab !== 'albums'}
-            >
+            <div className={paneClass('albums')} aria-hidden={space.shelfTab !== 'albums'}>
               {albumFlowItems.length === 0 ? (
                 <div className="onboarding-wrap">
                   <div className="onboarding-card">
@@ -1665,7 +1727,7 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                   returnFirstSignal={shelfReturnFirstNonce}
                   onRouletteActiveChange={setAlbumRouletteActive}
                   onSaveIndex={setShelfScrollLeft}
-                  onFocusItemChange={handleFocusItemChange}
+                  onFocusItemChange={handleAlbumFocusItemChange}
                   onOpenDetail={handleOpenAlbumItem}
                   onOpenArtist={handleOpenShelfArtist}
                   onQuickPlayItem={handleQuickPlayItem}
@@ -1692,16 +1754,7 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
 
           {/* Playlists Cover Flow Pane */}
           {isTabMounted('playlists') && (
-            <div
-              className={`shelf-tab-pane ${
-                space.shelfTab === 'playlists'
-                  ? 'is-active'
-                  : space.shelfTab === 'colorwheel' || space.shelfTab === 'explore'
-                    ? 'is-off-left'
-                    : 'is-off-right'
-              }`}
-              aria-hidden={space.shelfTab !== 'playlists'}
-            >
+            <div className={paneClass('playlists')} aria-hidden={space.shelfTab !== 'playlists'}>
               {playlistFlowItems.length === 0 ? (
                 <div className="onboarding-wrap">
                   <div className="onboarding-card">
@@ -1736,7 +1789,7 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                   currentMotionCoverUrl={null}
                   isPlaying={isPlaying}
                   playingPlaylistId={selectedPlaylist?.id}
-                  onFocusItemChange={handleFocusItemChange}
+                  onFocusItemChange={handlePlaylistFocusItemChange}
                   onOpenDetail={handleOpenPlaylistItem}
                   onQuickPlayItem={handleQuickPlayItem}
                   extraFooterControl={
@@ -1786,31 +1839,21 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
 
           {/* Color Wheel Chroma Radio Pane */}
           {isTabMounted('colorwheel') && (
-            <div
-              className={`shelf-tab-pane ${
-                space.shelfTab === 'colorwheel'
-                  ? 'is-active'
-                  : space.shelfTab === 'explore'
-                    ? 'is-off-left'
-                    : 'is-off-right'
-              }`}
-              aria-hidden={space.shelfTab !== 'colorwheel'}
-            >
-              <Suspense fallback={null}>
-                <ColorWheelView isActive={isVisible && space.shelfTab === 'colorwheel'} />
-              </Suspense>
+            <div className={paneClass('colorwheel')} aria-hidden={space.shelfTab !== 'colorwheel'}>
+              <ColorWheelView
+                isActive={isVisible && space.shelfTab === 'colorwheel'}
+                onPaletteChange={handleColorWheelPaletteChange}
+              />
             </div>
           )}
 
           {/* Personalized Account Explore Pane */}
           {isTabMounted('explore') && (
-            <div
-              className={`shelf-tab-pane ${space.shelfTab === 'explore' ? 'is-active' : 'is-off-right'}`}
-              aria-hidden={space.shelfTab !== 'explore'}
-            >
-              <Suspense fallback={null}>
-                <ExploreView isActive={isVisible && space.shelfTab === 'explore'} />
-              </Suspense>
+            <div className={paneClass('explore')} aria-hidden={space.shelfTab !== 'explore'}>
+              <ExploreView
+                isActive={isVisible && space.shelfTab === 'explore'}
+                onPaletteChange={handleExplorePaletteChange}
+              />
             </div>
           )}
         </div>

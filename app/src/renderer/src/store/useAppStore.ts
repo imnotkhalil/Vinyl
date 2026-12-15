@@ -6,6 +6,7 @@ import {
   resolveCrossfadeDurationSec
 } from '../../../shared/audioDsp'
 import {
+  ALL_ONLINE_SOURCES,
   DEFAULT_APP_SETTINGS,
   DEFAULT_AUDIO_DSP,
   DEFAULT_DESKTOP_LYRICS,
@@ -544,12 +545,22 @@ export const useAppStore = create<AppState>((set, get) => ({
     local: createEmptySpace('local'),
     netease: createEmptySpace('netease'),
     qq: createEmptySpace('qq'),
-    kugou: createEmptySpace('kugou')
+    kugou: createEmptySpace('kugou'),
+    spotify: createEmptySpace('spotify'),
+    qishui: createEmptySpace('qishui'),
+    bodian: createEmptySpace('bodian'),
+    apple: createEmptySpace('apple'),
+    custom: createEmptySpace('custom')
   },
   authStatuses: {
     netease: { source: 'netease', loggedIn: false },
     qq: { source: 'qq', loggedIn: false },
-    kugou: { source: 'kugou', loggedIn: false }
+    kugou: { source: 'kugou', loggedIn: false },
+    spotify: { source: 'spotify', loggedIn: false },
+    qishui: { source: 'qishui', loggedIn: false },
+    bodian: { source: 'bodian', loggedIn: false },
+    apple: { source: 'apple', loggedIn: false },
+    custom: { source: 'custom', loggedIn: false }
   },
   localFolders: [],
   scanProgress: null,
@@ -936,13 +947,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     const { localFolders, authStatuses } = get()
     const hasAnyConnectedSource =
       localFolders.length > 0 ||
-      Boolean(authStatuses.qq?.loggedIn || authStatuses.netease?.loggedIn || authStatuses.kugou?.loggedIn)
+      ALL_ONLINE_SOURCES.some((src) => Boolean(authStatuses[src]?.loggedIn))
 
     let initialSource: MusicSource = settings.lastSource ?? 'local'
     if (!settings.lastSource && localFolders.length === 0) {
-      const firstLoggedIn = (['qq', 'netease', 'kugou'] as const).find(
-        (src) => authStatuses[src]?.loggedIn
-      )
+      const firstLoggedIn = ALL_ONLINE_SOURCES.find((src) => authStatuses[src]?.loggedIn)
       if (firstLoggedIn) {
         initialSource = firstLoggedIn
       }
@@ -976,12 +985,14 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   refreshAuthStatuses: async () => {
     if (!window.vinylAPI) return
-    const [netease, qq, kugou] = await Promise.all([
-      window.vinylAPI.getAuthStatus('netease'),
-      window.vinylAPI.getAuthStatus('qq'),
-      window.vinylAPI.getAuthStatus('kugou')
-    ])
-    set({ authStatuses: { netease, qq, kugou } })
+    const results = await Promise.all(
+      ALL_ONLINE_SOURCES.map((src) => window.vinylAPI.getAuthStatus(src))
+    )
+    const nextStatuses = {} as Record<OnlineSource, AuthStatus>
+    ALL_ONLINE_SOURCES.forEach((src, i) => {
+      nextStatuses[src] = results[i] ?? { source: src, loggedIn: false }
+    })
+    set({ authStatuses: nextStatuses })
   },
 
   refreshSource: async (source: MusicSource) => {

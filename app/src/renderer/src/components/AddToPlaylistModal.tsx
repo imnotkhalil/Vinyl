@@ -8,6 +8,11 @@ const SOURCE_LABELS: Record<MusicSource, string> = {
   qq: 'QQ音乐',
   netease: '网易云音乐',
   kugou: '酷狗音乐',
+  spotify: 'Spotify',
+  qishui: '汽水音乐',
+  bodian: '波点音乐',
+  apple: 'Apple Music',
+  custom: '自定义音源',
   local: '本地曲库'
 }
 

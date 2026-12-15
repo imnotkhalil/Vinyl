@@ -283,30 +283,41 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
   const litTextColor = '#ffffff'
   const dimTextColor = 'rgba(255, 255, 255, 0.42)'
 
+  const content = (
+    <div key={`${activeLine.time}-${activeIdx}`} className="stage-lyrics-line-wrap">
+      <div className="stage-lyrics-main apple-lyric-main karaoke-lit">
+        {activeIdx >= 0
+          ? renderKaraokeLine(
+              activeLine,
+              smoothTime,
+              lineEndTime,
+              litTextColor,
+              dimTextColor,
+              tokens
+            )
+          : <span style={{ color: dimTextColor }}>{activeLine.text}</span>}
+      </div>
+      {showTranslation && activeLine.translation && (
+        <div className="stage-lyrics-trans">{activeLine.translation}</div>
+      )}
+    </div>
+  )
+
+  if (!onClick) {
+    return (
+      <div className={`stage-lyrics-ribbon is-static ${dockExpanded ? 'dock-lifted' : ''}`}>
+        {content}
+      </div>
+    )
+  }
+
   return (
     <button
       className={`stage-lyrics-ribbon ${dockExpanded ? 'dock-lifted' : ''}`}
       onClick={onClick}
-      title="点击展开完整滚动歌词"
       type="button"
     >
-      <div key={`${activeLine.time}-${activeIdx}`} className="stage-lyrics-line-wrap">
-        <div className="stage-lyrics-main apple-lyric-main karaoke-lit">
-          {activeIdx >= 0
-            ? renderKaraokeLine(
-                activeLine,
-                smoothTime,
-                lineEndTime,
-                litTextColor,
-                dimTextColor,
-                tokens
-              )
-            : <span style={{ color: dimTextColor }}>{activeLine.text}</span>}
-        </div>
-        {showTranslation && activeLine.translation && (
-          <div className="stage-lyrics-trans">{activeLine.translation}</div>
-        )}
-      </div>
+      {content}
     </button>
   )
 }

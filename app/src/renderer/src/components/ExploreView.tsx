@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import {
   Compass,
   Heart,
@@ -9,12 +9,14 @@ import {
   RefreshCw,
   Shuffle
 } from 'lucide-react'
-import type { Track } from '../../../shared/types'
+import type { PaletteTheme, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
+import { extractPaletteFromUrl } from '../utils/colorExtractor'
 import { CoverArt } from './CoverArt'
 
 interface ExploreViewProps {
   isActive: boolean
+  onPaletteChange?: (palette: PaletteTheme) => void
 }
 
 function formatSec(sec: number): string {
@@ -24,7 +26,7 @@ function formatSec(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export const ExploreView: React.FC<ExploreViewProps> = ({ isActive }) => {
+export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteChange }) => {
   const activeSource = useAppStore((s) => s.activeSource)
   const space = useAppStore((s) => s.spaces[s.activeSource])
   const currentTrack = useAppStore((s) => s.currentTrack)
@@ -44,12 +46,30 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive }) => {
 
   const feed = space.exploreFeed
   const loading = space.exploreLoading
+  const lastPaletteCoverRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (isActive && !feed && !loading) {
       void loadExploreFeed(activeSource, false)
     }
   }, [isActive, activeSource, feed, loading, loadExploreFeed])
+
+  useEffect(() => {
+    if (!feed || !onPaletteChange) return
+    const heroCover =
+      feed.guessYouLike.find((t) => t.coverUrl)?.coverUrl ??
+      feed.daily30.find((t) => t.coverUrl)?.coverUrl ??
+      feed.top30Days.find((t) => t.coverUrl)?.coverUrl
+    if (!heroCover || heroCover === lastPaletteCoverRef.current) return
+    lastPaletteCoverRef.current = heroCover
+    let cancelled = false
+    void extractPaletteFromUrl(heroCover).then((p) => {
+      if (!cancelled) onPaletteChange(p)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [feed, onPaletteChange])
 
   const handlePlayRow = (list: Track[], index: number, isGuessRadio = false) => {
     const target = list[index]

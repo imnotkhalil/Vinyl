@@ -67,7 +67,7 @@ export interface MusicProvider {
 export interface OnlineMusicProvider extends MusicProvider {
   readonly source: OnlineSource
   getAuthStatus(): Promise<AuthStatus>
-  startQrLogin(): Promise<QrLoginSession>
+  startQrLogin(variant?: string): Promise<QrLoginSession>
   pollQrLogin(sessionId: string): Promise<QrPollResult>
   openWebLoginFallback(): Promise<AuthStatus>
   logout(): Promise<void>

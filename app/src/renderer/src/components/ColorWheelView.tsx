@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, Palette, Play, Shuffle, Sparkles } from 'lucide-react'
-import type { Album, Track } from '../../../shared/types'
+import { DEFAULT_PALETTE, type Album, type PaletteTheme, type Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import {
   describeHueMood,
@@ -13,6 +13,58 @@ import { CoverArt } from './CoverArt'
 
 interface ColorWheelViewProps {
   isActive: boolean
+  onPaletteChange?: (palette: PaletteTheme) => void
+}
+
+function hslToHex(h: number, s: number, l: number): string {
+  const sn = s / 100
+  const ln = l / 100
+  const c = (1 - Math.abs(2 * ln - 1)) * sn
+  const x = c * (1 - Math.abs(((h / 60) % 2) - 1))
+  const m = ln - c / 2
+  let r = 0
+  let g = 0
+  let b = 0
+  if (h < 60) [r, g, b] = [c, x, 0]
+  else if (h < 120) [r, g, b] = [x, c, 0]
+  else if (h < 180) [r, g, b] = [0, c, x]
+  else if (h < 240) [r, g, b] = [0, x, c]
+  else if (h < 300) [r, g, b] = [x, 0, c]
+  else [r, g, b] = [c, 0, x]
+  const toHex = (v: number) =>
+    Math.round((v + m) * 255)
+      .toString(16)
+      .padStart(2, '0')
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`
+}
+
+export function buildColorWheelTheme(hue: number, mono: boolean): PaletteTheme {
+  if (mono) {
+    return {
+      ...DEFAULT_PALETTE,
+      bgPrimary: '#242933',
+      bgSecondary: '#171b22',
+      bgTertiary: '#0d1016',
+      accent: '#cbd5e1',
+      meshColors: ['#363e4d', '#1c212b', '#525d70', '#11141b', '#cbd5e1']
+    }
+  }
+  const h1 = ((hue % 360) + 360) % 360
+  const h2 = (h1 + 26) % 360
+  const h3 = (h1 + 340) % 360
+  const c0 = hslToHex(h1, 68, 38)
+  const c1 = hslToHex(h2, 62, 26)
+  const c2 = hslToHex(h3, 74, 46)
+  const c3 = hslToHex(h1, 56, 15)
+  const accent = hslToHex(h1, 82, 58)
+  return {
+    ...DEFAULT_PALETTE,
+    bgPrimary: c0,
+    bgSecondary: c1,
+    bgTertiary: c3,
+    accent,
+    meshColors: [c0, c1, c2, c3, accent]
+  }
 }
 
 const MOOD_PRESETS: Array<{ label: string; hue: number; mono?: boolean; swatch: string }> = [
@@ -129,16 +181,19 @@ function buildAuraPalette(hue: number, mono: boolean): AuraPalette {
   }
 }
 
-export const ColorWheelView: React.FC<ColorWheelViewProps> = ({ isActive }) => {
+// Preserve user's selected ColorWheel hue & mono state across shelf tab switches
+let persistedWheelState: { hue: number; mono: boolean } = { hue: 218, mono: false }
+
+export const ColorWheelView: React.FC<ColorWheelViewProps> = ({ isActive, onPaletteChange }) => {
   const activeSource = useAppStore((s) => s.activeSource)
   const space = useAppStore((s) => s.spaces[s.activeSource])
   const openAlbum = useAppStore((s) => s.openAlbum)
   const playTrackList = useAppStore((s) => s.playTrackList)
   const showToast = useAppStore((s) => s.showToast)
 
-  const [selectedHue, setSelectedHue] = useState<number>(218)
-  const [displayHue, setDisplayHue] = useState<number>(218)
-  const [monoMode, setMonoMode] = useState<boolean>(false)
+  const [selectedHue, setSelectedHue] = useState<number>(() => persistedWheelState.hue)
+  const [displayHue, setDisplayHue] = useState<number>(() => persistedWheelState.hue)
+  const [monoMode, setMonoMode] = useState<boolean>(() => persistedWheelState.mono)
   const [chromaMap, setChromaMap] = useState<Record<string, AlbumChroma>>({})
   const [analyzing, setAnalyzing] = useState(false)
   const [startingRadio, setStartingRadio] = useState(false)
@@ -319,7 +374,9 @@ export const ColorWheelView: React.FC<ColorWheelViewProps> = ({ isActive }) => {
   }, [rouletteSpinning, displayHue, activeColorCss, moodInfo])
   // Smooth 2-layer GPU opacity cross-fade whenever the selected hue or mono mode changes
   useEffect(() => {
+    persistedWheelState = { hue: selectedHue, mono: monoMode }
     const next = buildAuraPalette(selectedHue, monoMode)
+    onPaletteChange?.(buildColorWheelTheme(selectedHue, monoMode))
     setAuraTransition((prevState) => {
       if (
         prevState.curr.primary === next.primary &&
@@ -337,7 +394,7 @@ export const ColorWheelView: React.FC<ColorWheelViewProps> = ({ isActive }) => {
         seq: prevState.seq + 1
       }
     })
-  }, [selectedHue, monoMode])
+  }, [selectedHue, monoMode, onPaletteChange])
 
   const handlePlayAllMatchedAlbums = async () => {
     if (matchedAlbums.length === 0 || startingRadio || !window.vinylAPI) return
@@ -555,23 +612,11 @@ export const ColorWheelView: React.FC<ColorWheelViewProps> = ({ isActive }) => {
     [wheelDots]
   )
 
-  const makeAuraBg = (p: AuraPalette) =>
-    `radial-gradient(ellipse 74% 52% at 50% 22%, ${p.primary}, transparent 66%), radial-gradient(circle at 26% 18%, ${p.secondary}, transparent 58%)`
   const makeCardTintBg = (p: AuraPalette) =>
     `radial-gradient(ellipse 85% 115% at 18% 50%, ${p.cardTint}, transparent 72%)`
 
   return (
     <div className="cw-scroll-stage">
-      {/* 2-layer GPU opacity cross-fade for guaranteed silky ambient color transitions */}
-      <div className="cw-aura-bg" aria-hidden="true">
-        <div className="cw-aura-layer" style={{ background: makeAuraBg(auraTransition.prev) }} />
-        <div
-          key={auraTransition.seq}
-          className={`cw-aura-layer ${auraTransition.seq > 0 ? 'is-entering' : ''}`}
-          style={{ background: makeAuraBg(auraTransition.curr) }}
-        />
-      </div>
-
       <div className="cw-inner">
         {/* Hero Interactive Liquid Glass Hue Wheel */}
         <section className="cw-hero-card">

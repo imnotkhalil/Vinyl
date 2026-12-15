@@ -2305,7 +2305,6 @@ export const AlbumCollageView: React.FC<{ isVisible?: boolean }> = ({ isVisible 
       {/* Floating Elevated Now-Playing Layer (only active when a track is playing; bottom wall auto-drifts!) */}
       {isFloatingMode && spotlightAlbum && !pickerOpen && allAlbums.length > 0 && (
         <div className="collage-floating-spotlight-layer" aria-label="正在播放悬空图层">
-          <div className="collage-floating-backdrop-aura" aria-hidden="true" />
           <HeroSpotlightTile
             floating
             wallVisible={isVisible}

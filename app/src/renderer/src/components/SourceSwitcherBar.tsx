@@ -42,6 +42,51 @@ export const SOURCE_META: Record<
     glowColor: 'rgba(59, 130, 246, 0.28)',
     ringColor: 'rgba(59, 130, 246, 0.45)'
   },
+  spotify: {
+    label: 'Spotify',
+    englishCode: 'SPOTIFY',
+    badgeText: 'S',
+    badgeBg: 'linear-gradient(135deg, #22e66b 0%, #169c46 100%)',
+    badgeColor: '#041a0c',
+    glowColor: 'rgba(29, 185, 84, 0.3)',
+    ringColor: 'rgba(29, 185, 84, 0.48)'
+  },
+  qishui: {
+    label: '汽水音乐',
+    englishCode: 'QISHUI',
+    badgeText: '汽',
+    badgeBg: 'linear-gradient(135deg, #2ef2d5 0%, #0ea5e9 100%)',
+    badgeColor: '#041b24',
+    glowColor: 'rgba(34, 211, 238, 0.28)',
+    ringColor: 'rgba(34, 211, 238, 0.48)'
+  },
+  bodian: {
+    label: '波点音乐',
+    englishCode: 'BODIAN',
+    badgeText: '波',
+    badgeBg: 'linear-gradient(135deg, #a855f7 0%, #ec4899 100%)',
+    badgeColor: '#ffffff',
+    glowColor: 'rgba(168, 85, 247, 0.28)',
+    ringColor: 'rgba(236, 72, 153, 0.46)'
+  },
+  apple: {
+    label: 'Apple Music',
+    englishCode: 'APPLE MUSIC',
+    badgeText: '',
+    badgeBg: 'linear-gradient(135deg, #ff5e78 0%, #fa233b 100%)',
+    badgeColor: '#ffffff',
+    glowColor: 'rgba(250, 35, 59, 0.3)',
+    ringColor: 'rgba(250, 35, 59, 0.48)'
+  },
+  custom: {
+    label: '自定义音源',
+    englishCode: 'CUSTOM API',
+    badgeText: '源',
+    badgeBg: 'linear-gradient(135deg, #f59e0b 0%, #d97706 100%)',
+    badgeColor: '#1b1204',
+    glowColor: 'rgba(245, 158, 11, 0.28)',
+    ringColor: 'rgba(245, 158, 11, 0.48)'
+  },
   local: {
     label: '本地音乐',
     englishCode: 'LOCAL HI-FI',

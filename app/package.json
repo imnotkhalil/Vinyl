@@ -1,6 +1,6 @@
 {
   "name": "vinyl-player",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Immersive desktop vinyl music player for Local, NetEase Cloud Music, QQ Music, and Kugou Music",
   "main": "./out/main/index.js",
   "author": "Vinyl",

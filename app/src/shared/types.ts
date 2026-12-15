@@ -1,6 +1,40 @@
-export type MusicSource = 'local' | 'netease' | 'qq' | 'kugou'
+export type MusicSource =
+  | 'local'
+  | 'netease'
+  | 'qq'
+  | 'kugou'
+  | 'spotify'
+  | 'qishui'
+  | 'bodian'
+  | 'apple'
+  | 'custom'
 
 export type OnlineSource = Exclude<MusicSource, 'local'>
+
+export const ALL_ONLINE_SOURCES: OnlineSource[] = [
+  'qq',
+  'netease',
+  'kugou',
+  'spotify',
+  'qishui',
+  'bodian',
+  'apple',
+  'custom'
+]
+
+export type CustomSourceProtocol = 'subsonic' | 'custom-json'
+
+export interface CustomSourceConfig {
+  name: string
+  protocol: CustomSourceProtocol
+  baseUrl: string
+  username?: string
+  password?: string
+  apiKey?: string
+  headersJson?: string
+}
+
+export type ClockScreensaverVinylMode = 'both' | 'cover' | 'hidden'
 
 export type AudioQuality = 'standard' | 'high' | 'lossless' | 'hires'
 
@@ -18,7 +52,15 @@ export type PlayerHardwareMode = 'vinyl' | 'cassette' | 'cd' | 'cinema'
 
 export type SleeveFinish = 'original' | 'foil' | 'vintage' | 'glossy'
 
-export type BackdropStyle = 'liquid' | 'prism' | 'ripple' | 'bokeh'
+export type BackdropStyle =
+  | 'liquid'
+  | 'prism'
+  | 'ripple'
+  | 'bokeh'
+  | 'louver'
+  | 'vinyl_rings'
+  | 'ink_gold'
+  | 'star_trails'
 
 export type ClockScreensaverStyle =
   | 'frosted'
@@ -337,6 +379,12 @@ export interface AppSettings {
   clockScreensaverScale?: number
   /** Clock Screensaver text & lyrics font size percentage (70..160, default 100) */
   clockScreensaverFontScale?: number
+  /** Clock Screensaver foreground record display ('both' = vinyl+cover, 'cover' = cover only, 'hidden' = clock only) */
+  clockScreensaverVinylMode?: ClockScreensaverVinylMode
+  /** Whether to show live karaoke lyrics at the bottom of Clock Screensaver (default true) */
+  clockScreensaverShowLyrics?: boolean
+  /** Optional custom music source server configuration (Subsonic/Navidrome or Custom JSON API) */
+  customSourceConfig?: CustomSourceConfig
   abSideFlipEnabled?: boolean
   buttonMaterial: ButtonMaterial
   buttonMaterialLevel?: number // 0 (100% opaque solid) .. 100 (high-clarity liquid glass)
@@ -465,6 +513,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   clockScreensaverStyle: 'frosted',
   clockScreensaverScale: 100,
   clockScreensaverFontScale: 100,
+  clockScreensaverVinylMode: 'both',
+  clockScreensaverShowLyrics: true,
   abSideFlipEnabled: true,
   buttonMaterial: 'matte',
   buttonMaterialLevel: 50,

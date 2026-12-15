@@ -5,6 +5,7 @@ import { findActiveLyricIndex, getLineVocalEndTime } from '../../../shared/lrcPa
 import type {
   BackdropStyle,
   ClockScreensaverStyle,
+  ClockScreensaverVinylMode,
   LyricLine,
   PaletteTheme,
   Track,
@@ -30,9 +31,13 @@ interface ClockScreensaverProps {
   clockStyle: ClockScreensaverStyle
   clockScale: number
   fontScale: number
+  vinylMode: ClockScreensaverVinylMode
+  showLyrics: boolean
   onChangeClockStyle: (style: ClockScreensaverStyle) => void
   onChangeClockScale: (scale: number, commit: boolean) => void
   onChangeFontScale: (scale: number, commit: boolean) => void
+  onChangeVinylMode: (mode: ClockScreensaverVinylMode) => void
+  onChangeShowLyrics: (show: boolean) => void
   onChangeBackdropStyle: (style: BackdropStyle) => void
   onClose: () => void
 }
@@ -59,9 +64,19 @@ const FONT_SCALE_PRESETS = [80, 100, 125, 150]
 
 const BACKDROP_OPTIONS: Array<{ id: BackdropStyle; label: string }> = [
   { id: 'liquid', label: '液态丝绸' },
-  { id: 'prism', label: '棱镜色散' },
-  { id: 'ripple', label: '节拍水波' },
-  { id: 'bokeh', label: '暗房焦外' }
+  { id: 'prism', label: '柔光棱镜' },
+  { id: 'ripple', label: '静谧水波' },
+  { id: 'bokeh', label: '暗房焦外' },
+  { id: 'louver', label: '长虹光栅' },
+  { id: 'vinyl_rings', label: '引力唱片轨' },
+  { id: 'ink_gold', label: '鎏金等高线' },
+  { id: 'star_trails', label: '极夜星轨' }
+]
+
+const VINYL_MODE_OPTIONS: Array<{ id: ClockScreensaverVinylMode; label: string }> = [
+  { id: 'both', label: '黑胶+封面' },
+  { id: 'cover', label: '仅专辑封面' },
+  { id: 'hidden', label: '隐藏唱片' }
 ]
 
 /**
@@ -85,9 +100,13 @@ export const ClockScreensaver: React.FC<ClockScreensaverProps> = ({
   clockStyle,
   clockScale,
   fontScale,
+  vinylMode,
+  showLyrics,
   onChangeClockStyle,
   onChangeClockScale,
   onChangeFontScale,
+  onChangeVinylMode,
+  onChangeShowLyrics,
   onChangeBackdropStyle,
   onClose
 }) => {
@@ -353,6 +372,46 @@ export const ClockScreensaver: React.FC<ClockScreensaverProps> = ({
 
             <div className="clock-pop-section">
               <div className="clock-pop-head">
+                <span>黑胶唱片显示</span>
+              </div>
+              <div className="clock-pop-grid cols-3">
+                {VINYL_MODE_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`clock-pop-chip ${vinylMode === opt.id ? 'active' : ''}`}
+                    onClick={() => onChangeVinylMode(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="clock-pop-section">
+              <div className="clock-pop-head">
+                <span>屏保歌词</span>
+              </div>
+              <div className="clock-pop-grid cols-2">
+                <button
+                  type="button"
+                  className={`clock-pop-chip ${showLyrics ? 'active' : ''}`}
+                  onClick={() => onChangeShowLyrics(true)}
+                >
+                  显示歌词
+                </button>
+                <button
+                  type="button"
+                  className={`clock-pop-chip ${!showLyrics ? 'active' : ''}`}
+                  onClick={() => onChangeShowLyrics(false)}
+                >
+                  隐藏歌词
+                </button>
+              </div>
+            </div>
+
+            <div className="clock-pop-section">
+              <div className="clock-pop-head">
                 <span>光学背景</span>
               </div>
               <div className="clock-pop-grid cols-2">
@@ -392,32 +451,36 @@ export const ClockScreensaver: React.FC<ClockScreensaverProps> = ({
           <span>{mm}</span>
         </div>
 
-        {/* Foreground Depth Occlusion Layer: Floating Album Sleeve + Spinning Vinyl Sitting IN FRONT of the Digits */}
-        <div className="clock-depth-subject">
-          <div className="clock-subject-disc">
-            <VinylDisc
-              track={track}
-              isPlaying={isPlaying}
-              material={vinylMaterial}
-              palette={palette}
-            />
+        {/* Foreground Depth Occlusion Layer: Optional Spinning Vinyl + Floating Album Sleeve */}
+        {vinylMode !== 'hidden' && (
+          <div className={`clock-depth-subject ${vinylMode === 'cover' ? 'is-cover-only' : ''}`}>
+            {vinylMode === 'both' && (
+              <div className="clock-subject-disc">
+                <VinylDisc
+                  track={track}
+                  isPlaying={isPlaying}
+                  material={vinylMaterial}
+                  palette={palette}
+                />
+              </div>
+            )}
+            {track?.coverUrl && (
+              <div className="clock-subject-sleeve">
+                <CoverArt
+                  src={track.coverUrl}
+                  motionUrl={motionCoverUrl}
+                  alt={track.title}
+                  highRes
+                  eager
+                />
+              </div>
+            )}
           </div>
-          {track?.coverUrl && (
-            <div className="clock-subject-sleeve">
-              <CoverArt
-                src={track.coverUrl}
-                motionUrl={motionCoverUrl}
-                alt={track.title}
-                highRes
-                eager
-              />
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
-      {/* Pure Minimalist Live Karaoke Lyric Strip (No bottom hint pill!) */}
-      {activeLine && (
+      {/* Pure Minimalist Live Karaoke Lyric Strip (toggleable in customizer popover) */}
+      {showLyrics && activeLine && (
         <div className="clock-depth-footer">
           <div className="clock-depth-lyric">
             <div className="clock-depth-lyric-main apple-lyric-main karaoke-lit">

@@ -3,6 +3,7 @@ import type {
   Album,
   AppSettings,
   AudioQuality,
+  CustomSourceConfig,
   DesktopLyricsSettings,
   DesktopLyricsSnapshot,
   LyricResult,
@@ -374,8 +375,8 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle('auth:getStatus', (_e, source: OnlineSource) => {
     return registry.getOnline(source).getAuthStatus()
   })
-  ipcMain.handle('auth:startQr', (_e, source: OnlineSource) => {
-    return registry.getOnline(source).startQrLogin()
+  ipcMain.handle('auth:startQr', (_e, source: OnlineSource, variant?: string) => {
+    return registry.getOnline(source).startQrLogin(variant)
   })
   ipcMain.handle('auth:pollQr', (_e, source: OnlineSource, sessionId: string) => {
     return registry.getOnline(source).pollQrLogin(sessionId)
@@ -385,6 +386,12 @@ export function registerIpcHandlers(deps: {
   })
   ipcMain.handle('auth:logout', (_e, source: OnlineSource) => {
     return registry.getOnline(source).logout()
+  })
+  ipcMain.handle('customSource:getConfig', () => {
+    return registry.custom.getConfig()
+  })
+  ipcMain.handle('customSource:saveConfig', (_e, config: CustomSourceConfig) => {
+    return registry.custom.saveConfigAndConnect(config)
   })
 
   // ---- Settings & Cache ----

@@ -262,7 +262,7 @@ async function fetchWithTimeout(
 let memToken: { value: string; fetchedAt: number } | null = null
 let tokenInflight: Promise<string | null> | null = null
 
-async function getAppleMusicToken(cache: DiskCache): Promise<string | null> {
+export async function getAppleMusicToken(cache: DiskCache): Promise<string | null> {
   const now = Date.now()
   if (memToken && now - memToken.fetchedAt < TOKEN_TTL_MS) {
     return memToken.value

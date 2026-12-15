@@ -9,7 +9,12 @@ const SOURCE_LABELS: Record<MusicSource, string> = {
   local: '本地音乐',
   netease: '网易云',
   qq: 'QQ音乐',
-  kugou: '酷狗'
+  kugou: '酷狗',
+  spotify: 'Spotify',
+  qishui: '汽水音乐',
+  bodian: '波点音乐',
+  apple: 'Apple Music',
+  custom: '自定义音源'
 }
 
 type SearchTab = 'tracks' | 'albums'

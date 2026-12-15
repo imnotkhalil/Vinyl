@@ -64,9 +64,13 @@ const MATERIAL_OPTIONS: Array<{ id: VinylMaterial; label: string }> = [
 
 const BACKDROP_STYLE_OPTIONS: Array<{ id: BackdropStyle; label: string }> = [
   { id: 'liquid', label: '液态丝绸' },
-  { id: 'prism', label: '棱镜色散' },
-  { id: 'ripple', label: '节拍水波' },
-  { id: 'bokeh', label: '暗房焦外' }
+  { id: 'prism', label: '柔光棱镜' },
+  { id: 'ripple', label: '静谧水波' },
+  { id: 'bokeh', label: '暗房焦外' },
+  { id: 'louver', label: '长虹光栅' },
+  { id: 'vinyl_rings', label: '引力唱片轨' },
+  { id: 'ink_gold', label: '鎏金等高线' },
+  { id: 'star_trails', label: '极夜星轨' }
 ]
 
 const DECK_STYLE_OPTIONS: Array<{ id: TurntableDeckStyle; label: string }> = [
@@ -227,6 +231,8 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
     70,
     Math.min(160, Math.round(settings.clockScreensaverFontScale ?? 100))
   )
+  const clockVinylMode = settings.clockScreensaverVinylMode ?? 'both'
+  const clockShowLyrics = settings.clockScreensaverShowLyrics !== false
   const clockIdleSec = Math.max(0, Math.round(settings.clockScreensaverIdleSec ?? 0))
 
   // Subtle 3D pointer-tilt parallax & holographic foil lighting on the album sleeve
@@ -629,7 +635,6 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
             isPlaying={isPlaying}
             showTranslation={settings.showLyricTranslation}
             dockExpanded={false}
-            onClick={toggleLyrics}
           />
         </div>
       )}
@@ -1403,6 +1408,8 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
         clockStyle={clockStyle}
         clockScale={clockScale}
         fontScale={clockFontScale}
+        vinylMode={clockVinylMode}
+        showLyrics={clockShowLyrics}
         onChangeClockStyle={(nextStyle) => void updateSettings({ clockScreensaverStyle: nextStyle })}
         onChangeClockScale={(nextScale, commit) => {
           previewSettings({ clockScreensaverScale: nextScale })
@@ -1412,6 +1419,12 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
           previewSettings({ clockScreensaverFontScale: nextScale })
           if (commit) void updateSettings({ clockScreensaverFontScale: nextScale })
         }}
+        onChangeVinylMode={(nextMode) =>
+          void updateSettings({ clockScreensaverVinylMode: nextMode })
+        }
+        onChangeShowLyrics={(nextShow) =>
+          void updateSettings({ clockScreensaverShowLyrics: nextShow })
+        }
         onChangeBackdropStyle={(nextBg) => void updateSettings({ backdropStyle: nextBg })}
         onClose={() => setClockScreensaverOpen(false)}
       />

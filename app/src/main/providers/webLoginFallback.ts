@@ -21,8 +21,11 @@ export function openWebLoginWindow(config: WebLoginConfig): Promise<WebLoginCapt
     const ses = session.fromPartition(partition)
 
     const loginWin = new BrowserWindow({
-      width: 520,
-      height: 680,
+      width: 1280,
+      height: 840,
+      show: false,
+      resizable: true,
+      maximizable: true,
       title: config.title,
       parent: config.parent ?? undefined,
       modal: false,
@@ -33,6 +36,18 @@ export function openWebLoginWindow(config: WebLoginConfig): Promise<WebLoginCapt
         nodeIntegration: false,
         contextIsolation: true
       }
+    })
+
+    // Always open official web login full-screen (maximized) for clean QR / OAuth visibility
+    loginWin.maximize()
+    loginWin.show()
+
+    // Keep OAuth popups inside the maximized login window so cookies are always captured
+    loginWin.webContents.setWindowOpenHandler(({ url }) => {
+      if (url && /^https?:\/\//i.test(url)) {
+        void loginWin.loadURL(url)
+      }
+      return { action: 'deny' }
     })
 
     let settled = false

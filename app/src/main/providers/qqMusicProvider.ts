@@ -1,4 +1,4 @@
-import { createHash } from 'crypto'
+import { createHash, randomUUID } from 'crypto'
 import { decryptQrc } from 'qrc-decoder'
 import { LIKED_PLAYLIST_COVER_URL } from '../../shared/likedCover'
 import { parseLrc, parseQrc } from '../../shared/lrcParser'
@@ -37,6 +37,114 @@ import type {
   ProviderContext
 } from './types'
 import { openWebLoginWindow } from './webLoginFallback'
+import { QQMusicMqttQrSession } from './qqMqttQr'
+
+const BIG_UIN_SENTINEL = '"__QQ_EXACT_UIN__"'
+
+function stringifyWithExactUin(payload: Record<string, unknown>, exactUin: string): string {
+  const json = JSON.stringify(payload)
+  if (/^\d{1,22}$/.test(exactUin)) {
+    return json.replaceAll(BIG_UIN_SENTINEL, exactUin)
+  }
+  return json.replaceAll(BIG_UIN_SENTINEL, '0')
+}
+
+function buildQQAuthCookieFromResponse(
+  rawText: string,
+  setCookies: string[],
+  mode: 'qq' | 'wechat' | 'qqmusic',
+  seedCookies?: Record<string, string>
+): { cookieMap: Map<string, string>; cookieHeader: string } {
+  const cookieMap = new Map<string, string>()
+  if (seedCookies) {
+    for (const [k, v] of Object.entries(seedCookies)) {
+      if (k && v) cookieMap.set(k, v)
+    }
+  }
+  for (const c of setCookies) {
+    const pair = c.split(';')[0]
+    const idx = pair.indexOf('=')
+    if (idx > 0) {
+      const k = pair.slice(0, idx).trim()
+      const v = pair.slice(idx + 1).trim()
+      if (k && v) cookieMap.set(k, v)
+    }
+  }
+
+  // Extract 64-bit numeric IDs from raw text BEFORE JSON.parse to prevent IEEE-754 rounding of 19-digit WeChat musicids!
+  const rawStrMusicId =
+    /"str_musicid"\s*:\s*"(\d{5,22})"/.exec(rawText)?.[1] ??
+    /"musicid"\s*:\s*"?(\d{5,22})"?/.exec(rawText)?.[1] ??
+    /"qqmusic_uin"\s*:\s*"?(\d{5,22})"?/.exec(rawText)?.[1] ??
+    ''
+  const rawEuin =
+    /"euin"\s*:\s*"([^"]+)"/.exec(rawText)?.[1] ??
+    /"encryptUin"\s*:\s*"([^"]+)"/.exec(rawText)?.[1] ??
+    ''
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let data: any = null
+  try {
+    const parsed = JSON.parse(rawText)
+    data = parsed?.req?.data ?? parsed?.data ?? parsed
+  } catch {
+    data = null
+  }
+
+  const musickey = String(
+    data?.musickey ||
+      cookieMap.get('qqmusic_key') ||
+      cookieMap.get('qm_keyst') ||
+      ''
+  ).trim()
+
+  if (musickey) {
+    cookieMap.set('qqmusic_key', musickey)
+    cookieMap.set('qm_keyst', musickey)
+  }
+
+  const exactId =
+    rawStrMusicId ||
+    (cookieMap.get('wxuin') ?? '').replace(/^o0*/, '') ||
+    (cookieMap.get('qqmusic_uin') ?? '').replace(/^o0*/, '') ||
+    (cookieMap.get('musicid') ?? '').replace(/^o0*/, '') ||
+    (cookieMap.get('uin') ?? '').replace(/^o0*/, '')
+
+  const isWechat =
+    mode === 'wechat' ||
+    musickey.startsWith('W_X_') ||
+    Boolean(cookieMap.get('wxuin') || cookieMap.get('wxopenid')) ||
+    exactId.length >= 16
+
+  if (exactId) {
+    cookieMap.set('musicid', exactId)
+    cookieMap.set('uin', exactId)
+    if (isWechat) {
+      cookieMap.set('wxuin', exactId)
+    }
+  }
+  if (rawEuin && !cookieMap.has('euin')) {
+    cookieMap.set('euin', rawEuin)
+  }
+  if (data?.openid) {
+    cookieMap.set(isWechat ? 'wxopenid' : 'psrf_qqopenid', String(data.openid))
+  }
+  if (data?.unionid) {
+    cookieMap.set(isWechat ? 'wxunionid' : 'psrf_qqunionid', String(data.unionid))
+  }
+  if (data?.refresh_key || data?.refresh_token) {
+    const rk = String(data.refresh_key || data.refresh_token)
+    cookieMap.set(isWechat ? 'wxrefresh_token' : 'psrf_qqrefresh_token', rk)
+  }
+  cookieMap.set('tmeLoginType', isWechat ? '1' : '2')
+  cookieMap.set('login_type', isWechat ? '2' : '1')
+  cookieMap.set('psrf_musickey_createtime', String(Math.floor(Date.now() / 1000)))
+
+  const cookieHeader = Array.from(cookieMap.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ')
+  return { cookieMap, cookieHeader }
+}
 
 const QQ_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36'
@@ -197,7 +305,12 @@ interface QQSongFileSizes {
 export class QQMusicProvider implements OnlineMusicProvider {
   readonly source = 'qq' as const
   private readonly ctx: ProviderContext
-  private activeQrSessions = new Map<string, { qrsig: string; expiresAt: number }>()
+  private activeQrSessions = new Map<
+    string,
+    | { kind: 'qq'; qrsig: string; expiresAt: number }
+    | { kind: 'wechat'; uuid: string; lastCode?: number; expiresAt: number }
+    | { kind: 'qqmusic'; mqtt: QQMusicMqttQrSession; expiresAt: number }
+  >()
   private songFileCache = new Map<string, QQSongFileSizes>()
   private likedTrackIds = new Set<string>()
   private collectedAlbumIds = new Set<string>()
@@ -254,19 +367,37 @@ export class QQMusicProvider implements OnlineMusicProvider {
     return this.ctx.vault.get('qq')?.cookie ?? ''
   }
 
-  private getAuthMeta(): { uin: string; gtk: number; authst: string; loginType: number; cookie: string } {
+  private getAuthMeta(): {
+    uin: string
+    euin: string
+    gtk: number
+    authst: string
+    loginType: number
+    cookie: string
+  } {
     const cookie = this.getCookie()
     const map = parseCookieHeader(cookie)
     const rawUin =
-      map.get('musicid') ?? map.get('uin') ?? map.get('o_cookie') ?? map.get('wxuin') ?? '0'
+      map.get('wxuin') ??
+      map.get('musicid') ??
+      map.get('qqmusic_uin') ??
+      map.get('uin') ??
+      map.get('o_cookie') ??
+      '0'
     const uin = rawUin.replace(/^o0*/, '') || '0'
+    const euin = map.get('euin') ?? ''
     const authst = map.get('qqmusic_key') ?? map.get('qm_keyst') ?? map.get('p_skey') ?? ''
     const isWechat = Boolean(
-      map.get('wxuin') || map.get('wxopenid') || authst.startsWith('W_X_')
+      map.get('wxuin') ||
+        map.get('wxopenid') ||
+        map.get('tmeLoginType') === '1' ||
+        map.get('login_type') === '2' ||
+        authst.startsWith('W_X_') ||
+        uin.length >= 16
     )
     const loginType = isWechat ? 1 : 2
     const gtkKey = map.get('qqmusic_key') ?? map.get('qm_keyst') ?? map.get('p_skey') ?? authst
-    return { uin, gtk: getGtk(gtkKey), authst, loginType, cookie }
+    return { uin, euin, gtk: getGtk(gtkKey), authst, loginType, cookie }
   }
 
   private async fetchSongFileInfo(songmid: string, fallbackMediaMid: string): Promise<QQSongFileSizes | null> {
@@ -305,9 +436,20 @@ export class QQMusicProvider implements OnlineMusicProvider {
     return null
   }
 
-  private async postMusicu(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const { cookie, gtk } = this.getAuthMeta()
-    const bodyText = JSON.stringify(payload)
+  private async postMusicu(
+    payload: Record<string, unknown>,
+    overrideCookie?: string
+  ): Promise<Record<string, unknown>> {
+    const meta = this.getAuthMeta()
+    const cookie = overrideCookie ?? meta.cookie
+    const map = overrideCookie ? parseCookieHeader(overrideCookie) : null
+    const uin = map
+      ? (map.get('wxuin') ?? map.get('musicid') ?? map.get('uin') ?? '0').replace(/^o0*/, '') || '0'
+      : meta.uin
+    const gtk = map
+      ? getGtk(map.get('qqmusic_key') ?? map.get('qm_keyst') ?? map.get('p_skey') ?? '')
+      : meta.gtk
+    const bodyText = stringifyWithExactUin(payload, uin)
     const url = `https://u.y.qq.com/cgi-bin/musicu.fcg?g_tk=${gtk}&format=json`
     const res = await fetch(url, {
       method: 'POST',
@@ -324,8 +466,8 @@ export class QQMusicProvider implements OnlineMusicProvider {
   }
 
   private async postSignedMusicu(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const { cookie, gtk } = this.getAuthMeta()
-    const bodyText = JSON.stringify(payload)
+    const { cookie, gtk, uin } = this.getAuthMeta()
+    const bodyText = stringifyWithExactUin(payload, uin)
     const sign = zzcSign(bodyText)
     const url = `https://u.y.qq.com/cgi-bin/musics.fcg?sign=${encodeURIComponent(sign)}&g_tk=${gtk}&format=json`
     const res = await fetch(url, {
@@ -344,38 +486,104 @@ export class QQMusicProvider implements OnlineMusicProvider {
 
   private async fetchProfile(cookieHeader: string): Promise<AuthUserProfile | undefined> {
     const map = parseCookieHeader(cookieHeader)
-    const rawUin = map.get('uin') ?? map.get('o_cookie') ?? map.get('wxuin') ?? ''
+    const rawUin =
+      map.get('wxuin') ??
+      map.get('musicid') ??
+      map.get('qqmusic_uin') ??
+      map.get('uin') ??
+      map.get('o_cookie') ??
+      ''
     const uin = rawUin.replace(/^o0*/, '')
-    if (!uin) return undefined
+    const euin = map.get('euin') ?? ''
+    if (!uin && !euin) return undefined
 
-    try {
-      const key = map.get('qqmusic_key') ?? map.get('qm_keyst') ?? map.get('p_skey') ?? ''
-      const res = await fetch(
-        `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?format=json&inCharset=utf8&outCharset=utf-8&cid=205360838&userid=${encodeURIComponent(uin)}&reqfrom=1&g_tk=${getGtk(key)}`,
-        {
-          headers: {
-            Referer: 'https://y.qq.com/',
-            'User-Agent': QQ_UA,
-            Cookie: cookieHeader
+    const key = map.get('qqmusic_key') ?? map.get('qm_keyst') ?? map.get('p_skey') ?? ''
+    const isWechat = Boolean(
+      map.get('wxuin') ||
+        map.get('wxopenid') ||
+        map.get('tmeLoginType') === '1' ||
+        key.startsWith('W_X_') ||
+        uin.length >= 16
+    )
+
+    // 1. Try classic profile homepage with exact uin and (if needed) euin
+    for (const idParam of [uin, euin].filter(Boolean)) {
+      try {
+        const res = await fetch(
+          `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?format=json&inCharset=utf8&outCharset=utf-8&cid=205360838&userid=${encodeURIComponent(idParam)}&reqfrom=1&g_tk=${getGtk(key)}`,
+          {
+            headers: {
+              Referer: 'https://y.qq.com/',
+              'User-Agent': QQ_UA,
+              Cookie: cookieHeader
+            }
+          }
+        )
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const json = (await res.json()) as any
+        const creator = json?.data?.creator
+        if (creator?.nick) {
+          return {
+            userId: uin || euin,
+            nickname: String(creator.nick),
+            avatarUrl: creator.headpic
+              ? String(creator.headpic).replace(/^http:/, 'https:')
+              : undefined
           }
         }
-      )
+      } catch {
+        // try next
+      }
+    }
+
+    // 2. Modern musicu.fcg homepage fallback (works reliably with 64-bit WeChat wxuin & W_X_ musickey)
+    try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const json = (await res.json()) as any
-      const creator = json?.data?.creator
-      if (creator?.nick) {
+      const mu = (await this.postMusicu(
+        {
+          comm: {
+            ct: 24,
+            cv: 47474,
+            uin,
+            authst: key,
+            tmeLoginType: isWechat ? 1 : 2,
+            tmeAppID: 'qqmusic',
+            format: 'json'
+          },
+          homepage: {
+            module: 'music.sociality.ProfileHomepage',
+            method: 'GetHomepage',
+            param: { uin: BIG_UIN_SENTINEL, euin }
+          },
+          userInfo: {
+            module: 'music.UserInfo.userInfoServer',
+            method: 'get_user_info',
+            param: { vec_uin: [BIG_UIN_SENTINEL] }
+          }
+        },
+        cookieHeader
+      )) as any
+      const head =
+        mu?.homepage?.data?.HeadInfo ??
+        mu?.homepage?.data?.creator ??
+        mu?.userInfo?.data?.map_userinfo?.[uin] ??
+        Object.values(mu?.userInfo?.data?.map_userinfo ?? {})[0]
+      const nick = head?.Nick ?? head?.nick ?? head?.name
+      const avatar = head?.HeadPic ?? head?.headpic ?? head?.logo ?? head?.avatar
+      if (nick) {
         return {
-          userId: uin,
-          nickname: String(creator.nick),
-          avatarUrl: creator.headpic ? String(creator.headpic).replace(/^http:/, 'https:') : undefined
+          userId: uin || euin,
+          nickname: String(nick),
+          avatarUrl: avatar ? String(avatar).replace(/^http:/, 'https:') : undefined
         }
       }
     } catch {
-      // fall through with uin profile
+      // fall through
     }
+
     return {
-      userId: uin,
-      nickname: `QQ音乐用户 (${uin.slice(-4)})`
+      userId: uin || euin,
+      nickname: `QQ音乐用户 (${(uin || euin).slice(-4)})`
     }
   }
 
@@ -391,14 +599,90 @@ export class QQMusicProvider implements OnlineMusicProvider {
     }
   }
 
-  async startQrLogin(): Promise<QrLoginSession> {
+  async startQrLogin(variant?: string): Promise<QrLoginSession> {
+    if (variant === 'qqmusic') {
+      const createRes = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+        method: 'POST',
+        headers: {
+          'User-Agent': QQ_UA,
+          Referer: 'https://y.qq.com/',
+          Origin: 'https://y.qq.com',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          comm: { ct: 24, cv: 0, tmeAppID: 'qqmusic' },
+          req: {
+            module: 'music.login.LoginServer',
+            method: 'CreateQRCode',
+            param: { tmeAppID: 'qqmusic', ct: 24, cv: 0 }
+          }
+        })
+      })
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const json = (await createRes.json().catch(() => null)) as any
+      const qrDataUrl = String(json?.req?.data?.qrcode ?? '')
+      const qrcodeID = String(json?.req?.data?.qrcodeID ?? '')
+      if (!qrDataUrl || !qrcodeID) {
+        throw new Error('QQ音乐 App 扫码二维码暂不可用，请刷新重试')
+      }
+      const mqtt = new QQMusicMqttQrSession(qrcodeID)
+      mqtt.start()
+      const sessionId = `qq-app-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const expiresAt = Date.now() + 180_000
+      this.activeQrSessions.set(sessionId, { kind: 'qqmusic', mqtt, expiresAt })
+      return {
+        source: 'qq',
+        sessionId,
+        qrDataUrl,
+        expiresAt,
+        message: '支持手机 QQ / 微信 / QQ音乐 App 直接扫码登录'
+      }
+    }
+
+    if (variant === 'wechat') {
+      const wxPageUrl =
+        'https://open.weixin.qq.com/connect/qrconnect?appid=wx48db31d50e334801&redirect_uri=' +
+        encodeURIComponent('https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=https://y.qq.com/') +
+        '&response_type=code&scope=snsapi_login&state=STATE'
+      const pageRes = await fetch(wxPageUrl, {
+        headers: { 'User-Agent': QQ_UA, Referer: 'https://y.qq.com/' }
+      })
+      if (!pageRes.ok) {
+        throw new Error('无法拉取微信登录二维码，请使用全屏官网登录')
+      }
+      const html = await pageRes.text()
+      const uuidMatch = /\/connect\/qrcode\/([A-Za-z0-9_-]+)/.exec(html)
+      const uuid = uuidMatch?.[1]
+      if (!uuid) {
+        throw new Error('未解析到微信扫码会话，请刷新重试')
+      }
+      const imgRes = await fetch(`https://open.weixin.qq.com/connect/qrcode/${encodeURIComponent(uuid)}`, {
+        headers: { 'User-Agent': QQ_UA, Referer: 'https://open.weixin.qq.com/' }
+      })
+      if (!imgRes.ok) {
+        throw new Error('微信二维码图片加载失败，请刷新重试')
+      }
+      const buf = Buffer.from(await imgRes.arrayBuffer())
+      const qrDataUrl = `data:image/png;base64,${buf.toString('base64')}`
+      const sessionId = `qq-wx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const expiresAt = Date.now() + 180_000
+      this.activeQrSessions.set(sessionId, { kind: 'wechat', uuid, expiresAt })
+      return {
+        source: 'qq',
+        sessionId,
+        qrDataUrl,
+        expiresAt,
+        message: '支持手机 QQ 或微信直接扫码登录'
+      }
+    }
+
     const url =
       `https://ssl.ptlogin2.qq.com/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&t=${Math.random()}&daid=383&pt_3rd_aid=100497308`
     const res = await fetch(url, {
       headers: { 'User-Agent': QQ_UA, Referer: 'https://xui.ptlogin2.qq.com/' }
     })
     if (!res.ok) {
-      throw new Error('无法拉取 QQ 二维码，请点击下方使用官方窗口扫码登录')
+      throw new Error('无法拉取 QQ 二维码，请点击下方使用全屏官网登录')
     }
     const setCookies = res.headers.getSetCookie?.() ?? []
     let qrsig = ''
@@ -407,25 +691,160 @@ export class QQMusicProvider implements OnlineMusicProvider {
       if (m) qrsig = m[1]
     }
     if (!qrsig) {
-      throw new Error('未获取到 QQ 登录签名，建议使用内置官方窗口登录')
+      throw new Error('未获取到 QQ 登录签名，建议使用全屏官网登录')
     }
     const buf = Buffer.from(await res.arrayBuffer())
     const qrDataUrl = `data:image/png;base64,${buf.toString('base64')}`
-    const sessionId = `qq-${Date.now()}`
+    const sessionId = `qq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
     const expiresAt = Date.now() + 120_000
-    this.activeQrSessions.set(sessionId, { qrsig, expiresAt })
+    this.activeQrSessions.set(sessionId, { kind: 'qq', qrsig, expiresAt })
     return {
       source: 'qq',
       sessionId,
       qrDataUrl,
       expiresAt,
-      message: '请使用手机 QQ 扫码登录（微信账号请点击下方官方窗口登录）'
+      message: '支持手机 QQ 或微信直接扫码登录'
     }
   }
 
   async pollQrLogin(sessionId: string): Promise<QrPollResult> {
     const session = this.activeQrSessions.get(sessionId)
     if (!session) return { status: 'expired', message: '二维码已失效，请重新获取' }
+
+    if (session.kind === 'qqmusic') {
+      if (Date.now() > session.expiresAt) {
+        session.mqtt.close()
+        this.activeQrSessions.delete(sessionId)
+        return { status: 'expired', message: 'QQ音乐 App 二维码已过期，请刷新' }
+      }
+      const st = session.mqtt.state
+      if (st.status === 'confirmed' && st.cookies) {
+        session.mqtt.close()
+        this.activeQrSessions.delete(sessionId)
+        const { cookieHeader, cookieMap } = buildQQAuthCookieFromResponse(
+          st.rawPayload ?? '',
+          [],
+          'qqmusic',
+          st.cookies
+        )
+        if (!cookieMap.get('qqmusic_key') && !cookieMap.get('qm_keyst')) {
+          return { status: 'error', message: 'QQ音乐 App 登录未返回有效会话，请重试' }
+        }
+        const profile = await this.fetchProfile(cookieHeader)
+        this.ctx.vault.set({
+          source: 'qq',
+          cookie: cookieHeader,
+          profile,
+          loginMethod: 'qr',
+          updatedAt: Date.now()
+        })
+        this.ctx.emitLibraryChanged('qq')
+        return {
+          status: 'confirmed',
+          message: 'QQ音乐 App 扫码登录成功',
+          profile
+        }
+      }
+      if (st.status === 'expired' || st.status === 'error') {
+        session.mqtt.close()
+        this.activeQrSessions.delete(sessionId)
+      }
+      return { status: st.status, message: st.message }
+    }
+
+    if (session.kind === 'wechat') {
+      try {
+        const pollUrl =
+          `https://lp.open.weixin.qq.com/connect/l/qrconnect?uuid=${encodeURIComponent(session.uuid)}` +
+          `${session.lastCode ? `&last=${session.lastCode}` : ''}&_=${Date.now()}`
+        const res = await fetch(pollUrl, {
+          headers: { 'User-Agent': QQ_UA, Referer: 'https://open.weixin.qq.com/' },
+          signal: AbortSignal.timeout(2200)
+        })
+        const text = await res.text()
+        const codeMatch = /wx_errcode=(\d+)/.exec(text)
+        const wxCodeMatch = /wx_code='([^']*)'/.exec(text)
+        const errCode = codeMatch ? Number(codeMatch[1]) : 408
+        if (errCode === 408) {
+          return {
+            status: 'waiting',
+            message: session.lastCode === 404 ? '微信已扫码，请在手机上确认登录' : '支持手机 QQ 或微信直接扫码登录'
+          }
+        }
+        if (errCode === 404) {
+          session.lastCode = 404
+          return { status: 'scanned', message: '微信已扫码，请在手机上确认登录' }
+        }
+        if (errCode === 402 || errCode === 403) {
+          this.activeQrSessions.delete(sessionId)
+          return { status: 'expired', message: '微信二维码已过期，请刷新' }
+        }
+        if (errCode === 405 && wxCodeMatch?.[1]) {
+          this.activeQrSessions.delete(sessionId)
+          const wxCode = wxCodeMatch[1]
+          const loginPayload = JSON.stringify({
+            comm: {
+              tmeAppID: 'qqmusic',
+              tmeLoginType: '1',
+              platform: 'yqq',
+              ct: 24,
+              cv: 0,
+              g_tk: 5381
+            },
+            req: {
+              module: 'music.login.LoginServer',
+              method: 'Login',
+              param: {
+                strAppid: 'wx48db31d50e334801',
+                code: wxCode
+              }
+            }
+          })
+          const loginRes = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+            method: 'POST',
+            headers: {
+              'User-Agent': QQ_UA,
+              Referer: 'https://y.qq.com/',
+              Origin: 'https://y.qq.com',
+              'Content-Type': 'application/x-www-form-urlencoded'
+            },
+            body: loginPayload
+          })
+          const rawLoginText = await loginRes.text()
+          const { cookieMap, cookieHeader } = buildQQAuthCookieFromResponse(
+            rawLoginText,
+            loginRes.headers.getSetCookie?.() ?? [],
+            'wechat'
+          )
+          if (!cookieMap.get('qqmusic_key') && !cookieMap.get('qm_keyst')) {
+            return { status: 'error', message: '微信授权换取 QQ 音乐会话失败，请重试或使用全屏官网登录' }
+          }
+          const profile = await this.fetchProfile(cookieHeader)
+          this.ctx.vault.set({
+            source: 'qq',
+            cookie: cookieHeader,
+            profile,
+            loginMethod: 'qr',
+            updatedAt: Date.now()
+          })
+          this.ctx.emitLibraryChanged('qq')
+          return {
+            status: 'confirmed',
+            message: 'QQ音乐（微信）登录成功',
+            profile
+          }
+        }
+        return { status: 'waiting', message: '等待手机微信扫码...' }
+      } catch (err) {
+        if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) {
+          return {
+            status: 'waiting',
+            message: session.lastCode === 404 ? '微信已扫码，请在手机上确认登录' : '支持手机 QQ 或微信直接扫码登录'
+          }
+        }
+        return { status: 'waiting', message: '等待手机微信扫码...' }
+      }
+    }
 
     const ptqrtoken = hash33(session.qrsig)
     const pollUrl =
@@ -454,28 +873,122 @@ export class QQMusicProvider implements OnlineMusicProvider {
     }
     if (code === '0') {
       this.activeQrSessions.delete(sessionId)
-      const collected: string[] = []
-      for (const c of res.headers.getSetCookie?.() ?? []) {
-        collected.push(c.split(';')[0])
+      const graphCookies = new Map<string, string>()
+      const absorb = (list: string[]) => {
+        for (const c of list) {
+          const pair = c.split(';')[0]
+          const idx = pair.indexOf('=')
+          if (idx > 0) {
+            const k = pair.slice(0, idx).trim()
+            const v = pair.slice(idx + 1).trim()
+            if (k && v) graphCookies.set(k, v)
+          }
+        }
       }
+      absorb(res.headers.getSetCookie?.() ?? [])
       if (redirectUrl) {
         try {
           const jumpRes = await fetch(redirectUrl, {
             redirect: 'manual',
-            headers: { 'User-Agent': QQ_UA, Cookie: collected.join('; ') }
+            headers: {
+              'User-Agent': QQ_UA,
+              Cookie: Array.from(graphCookies.entries())
+                .map(([k, v]) => `${k}=${v}`)
+                .join('; ')
+            }
           })
-          for (const c of jumpRes.headers.getSetCookie?.() ?? []) {
-            collected.push(c.split(';')[0])
-          }
+          absorb(jumpRes.headers.getSetCookie?.() ?? [])
         } catch {
           // ignore
         }
       }
-      const cookieHeader = collected.join('; ')
-      const profile = await this.fetchProfile(cookieHeader)
+
+      // Complete official QQ Connect OAuth2 -> QQConnectLogin.LoginServer.QQLogin to obtain qqmusic_key & qm_keyst!
+      const pSkey = graphCookies.get('p_skey') || graphCookies.get('skey') || ''
+      const graphCookieHeader = Array.from(graphCookies.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ')
+      const redirectUri = 'https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https%3A%2F%2Fy.qq.com%2F'
+      let finalCookieHeader = graphCookieHeader
+      let hasMusicKey = false
+
+      if (pSkey) {
+        try {
+          const authForm = new URLSearchParams({
+            response_type: 'code',
+            client_id: '100497308',
+            redirect_uri: redirectUri,
+            scope: 'get_user_info,get_app_friends',
+            state: 'state',
+            switch: '',
+            from_ptlogin: '1',
+            src: '1',
+            update_auth: '1',
+            openapi: '1010_1030',
+            g_tk: String(getGtk(pSkey)),
+            auth_time: String(Date.now()),
+            ui: randomUUID().toUpperCase()
+          })
+          const authRes = await fetch('https://graph.qq.com/oauth2.0/authorize', {
+            method: 'POST',
+            redirect: 'manual',
+            headers: {
+              'User-Agent': QQ_UA,
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Origin: 'https://graph.qq.com',
+              Referer: `https://graph.qq.com/oauth2.0/show?which=Login&display=pc&response_type=code&client_id=100497308&redirect_uri=${encodeURIComponent(redirectUri)}`,
+              Cookie: graphCookieHeader
+            },
+            body: authForm.toString()
+          })
+          const loc = authRes.headers.get('location') ?? ''
+          const authCode = /[?&]code=([^&]+)/.exec(loc)?.[1] ?? ''
+          if (authCode) {
+            const loginPayload = JSON.stringify({
+              comm: { g_tk: 5381, platform: 'yqq', ct: 24, cv: 0 },
+              req: {
+                module: 'QQConnectLogin.LoginServer',
+                method: 'QQLogin',
+                param: { code: authCode }
+              }
+            })
+            const qqLoginRes = await fetch('https://u.y.qq.com/cgi-bin/musicu.fcg', {
+              method: 'POST',
+              headers: {
+                'User-Agent': QQ_UA,
+                Referer: 'https://y.qq.com/',
+                Origin: 'https://y.qq.com',
+                'Content-Type': 'application/x-www-form-urlencoded'
+              },
+              body: loginPayload
+            })
+            const rawQQText = await qqLoginRes.text()
+            const seedObj = Object.fromEntries(graphCookies.entries())
+            const built = buildQQAuthCookieFromResponse(
+              rawQQText,
+              qqLoginRes.headers.getSetCookie?.() ?? [],
+              'qq',
+              seedObj
+            )
+            finalCookieHeader = built.cookieHeader
+            hasMusicKey = Boolean(built.cookieMap.get('qqmusic_key') || built.cookieMap.get('qm_keyst'))
+          }
+        } catch {
+          // fall through
+        }
+      }
+
+      if (!hasMusicKey) {
+        return {
+          status: 'error',
+          message: 'QQ 授权换取 QQ 音乐凭证失败，请尝试「QQ音乐 App 扫码」或「全屏官网登录」'
+        }
+      }
+
+      const profile = await this.fetchProfile(finalCookieHeader)
       this.ctx.vault.set({
         source: 'qq',
-        cookie: cookieHeader,
+        cookie: finalCookieHeader,
         profile,
         loginMethod: 'qr',
         updatedAt: Date.now()
@@ -528,56 +1041,125 @@ export class QQMusicProvider implements OnlineMusicProvider {
   }
 
   async getPlaylists(): Promise<Playlist[]> {
-    const { uin, gtk, cookie } = this.getAuthMeta()
-    if (!cookie || uin === '0') return []
+    const { uin, euin, gtk, authst, loginType, cookie } = this.getAuthMeta()
+    if (!cookie || (uin === '0' && !euin)) return []
 
-    try {
-      const res = await fetch(
-        `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?format=json&inCharset=utf8&outCharset=utf-8&cid=205360838&userid=${encodeURIComponent(uin)}&reqfrom=1&g_tk=${gtk}`,
-        {
-          headers: { Referer: 'https://y.qq.com/', 'User-Agent': QQ_UA, Cookie: cookie }
+    const playlists: Playlist[] = []
+    const seenIds = new Set<string>()
+
+    // 1. Try classic profile homepage with exact uin, falling back to euin if needed
+    for (const idParam of [uin, euin].filter((x) => x && x !== '0')) {
+      try {
+        const res = await fetch(
+          `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?format=json&inCharset=utf8&outCharset=utf-8&cid=205360838&userid=${encodeURIComponent(idParam)}&reqfrom=1&g_tk=${gtk}`,
+          {
+            headers: { Referer: 'https://y.qq.com/', 'User-Agent': QQ_UA, Cookie: cookie }
+          }
+        )
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const json = (await res.json()) as any
+
+        const mymusic = json?.data?.mymusic ?? []
+        if (Array.isArray(mymusic) && mymusic[0]?.id) {
+          const likedId = String(mymusic[0].id)
+          this.likedPlaylistId = likedId
+          if (!seenIds.has(likedId)) {
+            seenIds.add(likedId)
+            playlists.push({
+              id: likedId,
+              source: 'qq',
+              title: String(mymusic[0].title ?? '我喜欢'),
+              creator: json?.data?.creator?.nick ?? '我的收藏',
+              coverUrl: LIKED_PLAYLIST_COVER_URL,
+              trackCount: Number(mymusic[0].num0 ?? 0),
+              isLikedPlaylist: true,
+              canEdit: true,
+              extra: { dirId: '201' }
+            })
+          }
         }
-      )
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const json = (await res.json()) as any
-      const playlists: Playlist[] = []
 
-      const mymusic = json?.data?.mymusic ?? []
-      if (Array.isArray(mymusic) && mymusic[0]?.id) {
-        this.likedPlaylistId = String(mymusic[0].id)
-        playlists.push({
-          id: String(mymusic[0].id),
-          source: 'qq',
-          title: String(mymusic[0].title ?? '我喜欢'),
-          creator: json?.data?.creator?.nick ?? '我的收藏',
-          coverUrl: LIKED_PLAYLIST_COVER_URL,
-          trackCount: Number(mymusic[0].num0 ?? 0),
-          isLikedPlaylist: true,
-          canEdit: true,
-          extra: { dirId: '201' }
-        })
+        const mydiss = json?.data?.mydiss?.list ?? []
+        if (Array.isArray(mydiss)) {
+          for (const d of mydiss) {
+            const pid = String(d.dissid ?? '')
+            if (!pid || seenIds.has(pid)) continue
+            seenIds.add(pid)
+            const rawDirId = d.dirid ?? d.dirId
+            playlists.push({
+              id: pid,
+              source: 'qq',
+              title: String(d.title ?? '未命名歌单'),
+              creator: json?.data?.creator?.nick ?? '',
+              coverUrl: d.picurl ? String(d.picurl).replace(/^http:/, 'https:') : undefined,
+              trackCount: Number(d.subtitle?.match(/\d+/)?.[0] ?? 0),
+              canEdit: true,
+              extra:
+                rawDirId !== undefined && rawDirId !== null ? { dirId: String(rawDirId) } : undefined
+            })
+          }
+        }
+        if (playlists.length > 0) return playlists
+      } catch {
+        // try next
       }
+    }
 
-      const mydiss = json?.data?.mydiss?.list ?? []
-      if (Array.isArray(mydiss)) {
-        for (const d of mydiss) {
-          const rawDirId = d.dirid ?? d.dirId
+    // 2. Modern musicu.fcg fallback (works seamlessly with WeChat 64-bit wxuin & W_X_ musickey!)
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const mu = (await this.postMusicu({
+        comm: {
+          ct: 24,
+          cv: 47474,
+          uin,
+          authst,
+          tmeLoginType: loginType,
+          tmeAppID: 'qqmusic',
+          format: 'json'
+        },
+        created: {
+          module: 'music.musicasset.PlaylistBaseRead',
+          method: 'GetPlaylistByUin',
+          param: { uin: BIG_UIN_SENTINEL }
+        }
+      })) as any
+      const vList =
+        mu?.created?.data?.v_playlist ??
+        mu?.created?.data?.list ??
+        mu?.created?.data?.disslist ??
+        []
+      if (Array.isArray(vList)) {
+        for (const d of vList) {
+          const dirId = Number(d.dirId ?? d.dirid ?? 0)
+          const pid = String(d.tid ?? d.dissid ?? d.id ?? '')
+          if (!pid || pid === '0' || seenIds.has(pid)) continue
+          seenIds.add(pid)
+          const isLiked = dirId === 201 || String(d.dirName ?? d.title ?? '').includes('我喜欢')
+          if (isLiked) this.likedPlaylistId = pid
           playlists.push({
-            id: String(d.dissid),
+            id: pid,
             source: 'qq',
-            title: String(d.title ?? '未命名歌单'),
-            creator: json?.data?.creator?.nick ?? '',
-            coverUrl: d.picurl ? String(d.picurl).replace(/^http:/, 'https:') : undefined,
-            trackCount: Number(d.subtitle?.match(/\d+/)?.[0] ?? 0),
+            title: isLiked ? '我喜欢' : String(d.dirName ?? d.title ?? '未命名歌单'),
+            creator: String(d.creator ?? ''),
+            coverUrl: isLiked
+              ? LIKED_PLAYLIST_COVER_URL
+              : d.picUrl || d.picurl
+                ? String(d.picUrl || d.picurl).replace(/^http:/, 'https:')
+                : undefined,
+            trackCount: Number(d.songNum ?? d.song_num ?? d.num ?? 0),
+            isLikedPlaylist: isLiked,
             canEdit: true,
-            extra: rawDirId !== undefined && rawDirId !== null ? { dirId: String(rawDirId) } : undefined
+            extra: dirId > 0 ? { dirId: String(dirId) } : undefined
           })
         }
+        playlists.sort((a, b) => Number(Boolean(b.isLikedPlaylist)) - Number(Boolean(a.isLikedPlaylist)))
       }
-      return playlists
     } catch {
-      return []
+      // ignore
     }
+
+    return playlists
   }
 
   async getAlbumShelf(): Promise<AlbumShelfResult> {
@@ -604,7 +1186,7 @@ export class QQMusicProvider implements OnlineMusicProvider {
         favAlbums: {
           module: 'music.musicasset.AlbumFavRead',
           method: 'GetAlbumFavInfo',
-          param: { start: 0, size: 120, uin: Number(uin) || 0 }
+          param: { start: 0, size: 120, uin: BIG_UIN_SENTINEL }
         },
         recentPlays: {
           module: 'music.musicasset.PlayRecentlyRead',
