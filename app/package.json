@@ -1,6 +1,6 @@
 {
   "name": "vinyl-player",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Immersive desktop vinyl music player for Local, NetEase Cloud Music, QQ Music, and Kugou Music",
   "main": "./out/main/index.js",
   "author": "Vinyl",
@@ -31,7 +31,7 @@
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^6.3.0",
-    "electron": "^45.5.0",
+    "electron": "github:castlabs/electron-releases#v45.5.0+wvcus",
     "electron-builder": "^26.18.0",
     "electron-vite": "^6.0.0",
     "typescript": "^5.9.0",

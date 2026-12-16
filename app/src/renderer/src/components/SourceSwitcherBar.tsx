@@ -42,6 +42,15 @@ export const SOURCE_META: Record<
     glowColor: 'rgba(59, 130, 246, 0.28)',
     ringColor: 'rgba(59, 130, 246, 0.45)'
   },
+  kugou_lite: {
+    label: '酷狗概念版',
+    englishCode: 'KUGOU CONCEPT',
+    badgeText: '概',
+    badgeBg: 'linear-gradient(135deg, #14b8a6 0%, #2563eb 100%)',
+    badgeColor: '#ffffff',
+    glowColor: 'rgba(20, 184, 166, 0.3)',
+    ringColor: 'rgba(56, 189, 248, 0.5)'
+  },
   spotify: {
     label: 'Spotify',
     englishCode: 'SPOTIFY',

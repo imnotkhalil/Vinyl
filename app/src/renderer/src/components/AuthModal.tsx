@@ -27,6 +27,7 @@ const ORDERED_SOURCES: MusicSource[] = [
   'qq',
   'netease',
   'kugou',
+  'kugou_lite',
   'spotify',
   'qishui',
   'bodian',
@@ -35,7 +36,7 @@ const ORDERED_SOURCES: MusicSource[] = [
   'local'
 ]
 
-const QR_SUPPORTED_SOURCES = new Set<OnlineSource>(['qq', 'netease', 'kugou'])
+const QR_SUPPORTED_SOURCES = new Set<OnlineSource>(['qq', 'netease', 'kugou', 'kugou_lite'])
 
 const WEB_LOGIN_COPY: Partial<
   Record<OnlineSource, { badge: string; title: string; subtitle: string; note: string }>

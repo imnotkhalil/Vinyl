@@ -141,30 +141,30 @@ vec3 renderLiquid(vec2 uv, float aspect) {
 
 vec3 renderPrism(vec2 uv, float aspect) {
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
-  float t = uTime * 0.14;
+  float t = uTime * 0.34;
+  vec3 base = mix(uC1 * 0.62, uC3 * 0.72, uv.y * 0.7 + uv.x * 0.3);
+  base = mix(base, uC0 * 0.8, 0.32 + 0.18 * sin(t + p.x * 1.4));
 
-  // Deep matte velvet base so frosted spectral bands stay calm & glare-free
-  vec3 base = mix(uC1 * 0.56, uC3 * 0.62, uv.y * 0.68 + uv.x * 0.32);
-  base = mix(base, uC0 * 0.64, 0.30 + 0.10 * sin(t + p.x * 1.1));
-
-  // Broad, gently diffused museum-glass spectral curtains (no sharp striping or white flash)
-  float rotA = 0.42 + sin(t * 0.28) * 0.08;
+  // Diagonal crystal prism light shafts with subtle RGB chromatic dispersion
+  float rotA = 0.48 + sin(t * 0.35) * 0.14;
   mat2 rm = mat2(cos(rotA), -sin(rotA), sin(rotA), cos(rotA));
   vec2 q = rm * p;
 
-  float drift = fbm(q * 1.15 + vec2(t * 0.18, -t * 0.12)) * 1.35;
-  float disp = 0.055 + uTreble * 0.022;
-  float wR = smoothstep(-0.35, 0.85, sin((q.x + disp) * 2.45 - t * 0.55 + drift));
-  float wG = smoothstep(-0.35, 0.85, sin(q.x * 2.45 - t * 0.55 + drift));
-  float wB = smoothstep(-0.35, 0.85, sin((q.x - disp) * 2.45 - t * 0.55 + drift));
+  float disp = 0.022 + uTreble * 0.036 + uBeat * 0.018;
+  float waveR = sin((q.x + disp) * 6.4 - t * 1.1 + fbm(q * 1.7 + t * 0.25) * 2.1);
+  float waveG = sin(q.x * 6.4 - t * 1.1 + fbm(q * 1.7 + t * 0.25) * 2.1);
+  float waveB = sin((q.x - disp) * 6.4 - t * 1.1 + fbm(q * 1.7 + t * 0.25) * 2.1);
 
-  vec3 spectral = vec3(wR, wG, wB);
-  vec3 prismTint = mix(uC2, uC4, 0.5 + 0.5 * sin(q.x * 1.6 + t * 0.6));
-  vec3 softGlow = mix(prismTint, prismTint * 0.85 + vec3(0.14, 0.13, 0.16), 0.35);
-
-  float crossVeil = smoothstep(0.15, 0.92, sin(q.y * 2.2 + q.x * 1.1 + t * 0.35) * 0.5 + 0.5);
-  vec3 col = base + spectral * softGlow * (0.24 + uMid * 0.10 + uBeat * 0.06);
-  col = mix(col, mix(col, uC0 * 0.78 + uC4 * 0.22, 0.32), crossVeil * (0.34 + uBass * 0.10));
+  vec3 beams = vec3(
+    pow(max(0.0, waveR * 0.5 + 0.5), 4.2),
+    pow(max(0.0, waveG * 0.5 + 0.5), 4.2),
+    pow(max(0.0, waveB * 0.5 + 0.5), 4.2)
+  );
+  // Secondary cross refraction facet
+  float facet = pow(max(0.0, sin(q.y * 5.2 + q.x * 2.2 + t * 0.7) * 0.5 + 0.5), 5.0);
+  vec3 prismTint = mix(uC2, uC4, 0.5 + 0.5 * sin(q.x * 3.0 + t));
+  vec3 col = base + beams * mix(prismTint, vec3(1.0, 0.96, 1.0), 0.32) * (0.48 + uTreble * 0.52 + uBeat * 0.32);
+  col += mix(uC0, uC4, 0.65) * facet * (0.24 + uMid * 0.32);
   return col;
 }
 
@@ -451,16 +451,19 @@ void main() {
     col = renderStarTrails(uv, aspect);
   }
 
-  // Gentle music-reactive saturation lift (damped so bright covers never glare)
+  // Preserve exact original punchy post-processing for Prism (mode 1); keep gentle roll-off on other modes
   float lum = dot(col, vec3(0.299, 0.587, 0.114));
-  col = mix(vec3(lum), col, 1.0 + uBass * 0.11 + uBeat * 0.08);
-
-  // Soft-knee highlight roll-off to keep every optical mode soothing on the eyes
-  col = col / (1.0 + col * 0.20);
-
-  // Ambient edge vignette so foreground stage and lyrics always remain crisp
-  float vig = 1.0 - smoothstep(0.45, 1.38, length((uv - 0.5) * vec2(1.15, 1.05)));
-  col *= (0.76 + (0.26 + uBeat * 0.035) * vig);
+  bool isPrism = uMode >= 0.5 && uMode < 1.5;
+  if (isPrism) {
+    col = mix(vec3(lum), col, 1.0 + uBass * 0.18 + uBeat * 0.16);
+    float vig = 1.0 - smoothstep(0.45, 1.38, length((uv - 0.5) * vec2(1.15, 1.05)));
+    col *= (0.76 + (0.28 + uBeat * 0.08) * vig);
+  } else {
+    col = mix(vec3(lum), col, 1.0 + uBass * 0.11 + uBeat * 0.08);
+    col = col / (1.0 + col * 0.20);
+    float vig = 1.0 - smoothstep(0.45, 1.38, length((uv - 0.5) * vec2(1.15, 1.05)));
+    col *= (0.76 + (0.26 + uBeat * 0.035) * vig);
+  }
 
   gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
 }

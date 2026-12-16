@@ -52,6 +52,7 @@ const SOURCE_TITLES: Record<OnlineSource, string> = {
   netease: '网易云音乐',
   qq: 'QQ音乐',
   kugou: '酷狗音乐',
+  kugou_lite: '酷狗概念版',
   spotify: 'Spotify',
   qishui: '汽水音乐',
   bodian: '波点音乐',

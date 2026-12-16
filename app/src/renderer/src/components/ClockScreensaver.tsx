@@ -64,7 +64,7 @@ const FONT_SCALE_PRESETS = [80, 100, 125, 150]
 
 const BACKDROP_OPTIONS: Array<{ id: BackdropStyle; label: string }> = [
   { id: 'liquid', label: '液态丝绸' },
-  { id: 'prism', label: '柔光棱镜' },
+  { id: 'prism', label: '棱镜色散' },
   { id: 'ripple', label: '静谧水波' },
   { id: 'bokeh', label: '暗房焦外' },
   { id: 'louver', label: '长虹光栅' },

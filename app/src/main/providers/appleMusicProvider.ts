@@ -111,6 +111,38 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     return cred.token || extractMediaUserToken(cred.cookie ?? '')
   }
 
+  private storefrontResolved = false
+
+  async ensureStorefront(): Promise<string> {
+    if (this.storefrontResolved) return this.storefront
+    const userToken = this.getUserToken()
+    if (!userToken) return this.storefront
+    try {
+      const json = await this.ampGet('/v1/me/storefront', true)
+      const id = json?.data?.[0]?.id
+      if (typeof id === 'string' && /^[a-z]{2}$/i.test(id)) {
+        this.storefront = id.toLowerCase()
+        this.storefrontResolved = true
+      }
+    } catch {
+      // keep default storefront
+    }
+    return this.storefront
+  }
+
+  async getPlaybackTokens(): Promise<{
+    developerToken: string
+    musicUserToken: string
+    storefront: string
+  } | null> {
+    const musicUserToken = this.getUserToken()
+    if (!musicUserToken) return null
+    const developerToken = await getAppleMusicToken(this.ctx.cache)
+    if (!developerToken) return null
+    const storefront = await this.ensureStorefront()
+    return { developerToken, musicUserToken, storefront }
+  }
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async ampGet(path: string, requireUser = false, userTokenOverride?: string): Promise<any> {
     const devToken = await getAppleMusicToken(this.ctx.cache)
@@ -373,7 +405,7 @@ export class AppleMusicProvider implements OnlineMusicProvider {
         requestedQuality,
         format: 'm4a',
         isPreviewOnly: true,
-        notice: 'Apple Music 完整流受 FairPlay DRM 限制，当前播放官方 M4A 预览流'
+        notice: '当前播放 Apple Music 官方预览片段（已登录 QQ/网易云/本地曲库时会自动匹配完整版）'
       }
     }
     return {

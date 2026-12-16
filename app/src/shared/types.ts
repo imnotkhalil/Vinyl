@@ -3,6 +3,7 @@ export type MusicSource =
   | 'netease'
   | 'qq'
   | 'kugou'
+  | 'kugou_lite'
   | 'spotify'
   | 'qishui'
   | 'bodian'
@@ -15,6 +16,7 @@ export const ALL_ONLINE_SOURCES: OnlineSource[] = [
   'qq',
   'netease',
   'kugou',
+  'kugou_lite',
   'spotify',
   'qishui',
   'bodian',

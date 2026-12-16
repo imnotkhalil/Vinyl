@@ -64,7 +64,7 @@ const MATERIAL_OPTIONS: Array<{ id: VinylMaterial; label: string }> = [
 
 const BACKDROP_STYLE_OPTIONS: Array<{ id: BackdropStyle; label: string }> = [
   { id: 'liquid', label: '液态丝绸' },
-  { id: 'prism', label: '柔光棱镜' },
+  { id: 'prism', label: '棱镜色散' },
   { id: 'ripple', label: '静谧水波' },
   { id: 'bokeh', label: '暗房焦外' },
   { id: 'louver', label: '长虹光栅' },

@@ -150,8 +150,12 @@ const vinylAPI = {
     ipcRenderer.invoke('library:getArtistDetail', source, artistName, hintId),
   search: (source: MusicSource, keyword: string): Promise<SearchResult> =>
     ipcRenderer.invoke('library:search', source, keyword),
-  resolveStream: (track: Track, quality: AudioQuality): Promise<StreamResolution> =>
-    ipcRenderer.invoke('library:resolveStream', track, quality),
+  resolveStream: (
+    track: Track,
+    quality: AudioQuality,
+    skipMusicKit?: boolean
+  ): Promise<StreamResolution> =>
+    ipcRenderer.invoke('library:resolveStream', track, quality, Boolean(skipMusicKit)),
   getLyrics: (track: Track, fastCacheOnly?: boolean): Promise<LyricResult> =>
     ipcRenderer.invoke('library:getLyrics', track, Boolean(fastCacheOnly)),
   recordPlay: (source: MusicSource, trackId: string): Promise<number> =>
@@ -200,6 +204,50 @@ const vinylAPI = {
     config: CustomSourceConfig
   ): Promise<{ ok: boolean; message: string; status: AuthStatus }> =>
     ipcRenderer.invoke('customSource:saveConfig', config),
+
+  // Official Apple MusicKit JS v3 + Widevine Playback Bridge
+  applePlaybackPlay: (
+    track: Track,
+    volume: number
+  ): Promise<{ ok: boolean; duration?: number; error?: string }> =>
+    ipcRenderer.invoke('applePlayback:play', track, volume),
+  applePlaybackResume: (): Promise<void> => ipcRenderer.invoke('applePlayback:resume'),
+  applePlaybackPause: (): Promise<void> => ipcRenderer.invoke('applePlayback:pause'),
+  applePlaybackSeek: (sec: number): Promise<void> => ipcRenderer.invoke('applePlayback:seek', sec),
+  applePlaybackSetVolume: (vol: number): Promise<void> =>
+    ipcRenderer.invoke('applePlayback:setVolume', vol),
+  applePlaybackStop: (): Promise<void> => ipcRenderer.invoke('applePlayback:stop'),
+  reportAppleBridgeState: (payload: {
+    currentTime: number
+    duration: number
+    isPlaying: boolean
+    ended?: boolean
+    error?: string
+  }): void => ipcRenderer.send('applePlayback:bridgeState', payload),
+  onApplePlaybackState: (
+    cb: (payload: {
+      currentTime: number
+      duration: number
+      isPlaying: boolean
+      ended?: boolean
+      error?: string
+    }) => void
+  ) => {
+    const handler = (
+      _e: unknown,
+      payload: {
+        currentTime: number
+        duration: number
+        isPlaying: boolean
+        ended?: boolean
+        error?: string
+      }
+    ) => cb(payload)
+    ipcRenderer.on('applePlayback:state', handler)
+    return () => {
+      ipcRenderer.removeListener('applePlayback:state', handler)
+    }
+  },
 
   // Settings & Cache
   getSettings: (): Promise<AppSettings> => ipcRenderer.invoke('settings:get'),

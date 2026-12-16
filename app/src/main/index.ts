@@ -1,6 +1,8 @@
 import { join } from 'path'
+import * as electron from 'electron'
 import { app } from 'electron'
 import { registerIpcHandlers } from './ipcHandlers'
+import { AppleMusicKitBridge } from './providers/appleMusicKitBridge'
 import {
   mountLocalStreamProtocol,
   registerPrivilegedSchemes
@@ -49,12 +51,23 @@ let db: VinylDatabase | null = null
 let registry: ProviderRegistry | null = null
 let windowManager: WindowManager | null = null
 let windowsSmtc: WindowsSmtcService | null = null
+let appleBridge: AppleMusicKitBridge | null = null
 
 app.on('second-instance', () => {
   windowManager?.showMainWindow()
 })
 
 app.whenReady().then(async () => {
+  // Initialize CastLabs Widevine CDM component (cached after first launch; bounded wait so offline startup never stalls)
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const comps = (electron as any).components
+  if (comps && typeof comps.whenReady === 'function') {
+    await Promise.race([
+      comps.whenReady().catch(() => {}),
+      new Promise<void>((r) => setTimeout(r, 4500))
+    ])
+  }
+
   const userData = app.getPath('userData')
   db = new VinylDatabase(join(userData, 'vinyl.sqlite'))
   await db.init()
@@ -81,7 +94,8 @@ app.whenReady().then(async () => {
   })
 
   mountLocalStreamProtocol(db, cache)
-  registerIpcHandlers({ db, cache, registry, windowManager })
+  appleBridge = new AppleMusicKitBridge()
+  registerIpcHandlers({ db, cache, registry, windowManager, appleBridge })
 
   const settings = db.getSettings()
   windowManager.createMainWindow(settings)
@@ -90,6 +104,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   windowManager?.setQuitting(true)
+  appleBridge?.dispose()
   windowsSmtc?.dispose()
   registry?.dispose()
   windowManager?.dispose()

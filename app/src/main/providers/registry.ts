@@ -15,6 +15,7 @@ export class ProviderRegistry {
   readonly netease: NeteaseProvider
   readonly qq: QQMusicProvider
   readonly kugou: KugouProvider
+  readonly kugouLite: KugouProvider
   readonly spotify: SpotifyProvider
   readonly qishui: QishuiProvider
   readonly bodian: BodianProvider
@@ -25,7 +26,8 @@ export class ProviderRegistry {
     this.local = new LocalProvider(ctx)
     this.netease = new NeteaseProvider(ctx)
     this.qq = new QQMusicProvider(ctx)
-    this.kugou = new KugouProvider(ctx)
+    this.kugou = new KugouProvider(ctx, 'kugou')
+    this.kugouLite = new KugouProvider(ctx, 'kugou_lite')
     this.spotify = new SpotifyProvider(ctx)
     this.qishui = new QishuiProvider(ctx)
     this.bodian = new BodianProvider(ctx)
@@ -43,6 +45,8 @@ export class ProviderRegistry {
         return this.qq
       case 'kugou':
         return this.kugou
+      case 'kugou_lite':
+        return this.kugouLite
       case 'spotify':
         return this.spotify
       case 'qishui':
@@ -64,6 +68,8 @@ export class ProviderRegistry {
         return this.qq
       case 'kugou':
         return this.kugou
+      case 'kugou_lite':
+        return this.kugouLite
       case 'spotify':
         return this.spotify
       case 'qishui':

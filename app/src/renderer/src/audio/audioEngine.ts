@@ -92,6 +92,13 @@ export class VinylAudioEngine {
   private currentTrack: Track | null = null
   private playRecordedForCurrent = false
   private switchingTrack = false
+  private appleMode = false
+  private applePlaying = false
+  private appleTime = 0
+  private appleDuration = 0
+  private appleLastSyncPerf = 0
+  private appleEndedFired = false
+  private unsubAppleState: (() => void) | null = null
   private mediaSessionSeq = 0
   private lastPositionStateSyncMs = 0
   private smtcArtworkCache = new Map<string, MediaImage[]>()
@@ -104,6 +111,32 @@ export class VinylAudioEngine {
     this.decks = [this.createDeck(0), this.createDeck(1)]
     if (!this.isWindowsHost) {
       this.setupMediaSession()
+    }
+    if (typeof window !== 'undefined' && window.vinylAPI?.onApplePlaybackState) {
+      this.unsubAppleState = window.vinylAPI.onApplePlaybackState((ev) => {
+        if (!this.appleMode || this.switchingTrack) return
+        const dur = ev.duration > 0 ? ev.duration : this.currentTrack?.duration ?? this.appleDuration
+        this.appleTime = Math.max(0, ev.currentTime)
+        this.appleDuration = dur
+        this.appleLastSyncPerf = performance.now()
+        if (this.applePlaying !== ev.isPlaying) {
+          this.applePlaying = ev.isPlaying
+          this.callbacks.onPlayStateChange(ev.isPlaying)
+          this.updateMediaSessionPlaybackState(ev.isPlaying ? 'playing' : 'paused')
+          this.syncCrackleState()
+        }
+        this.callbacks.onTimeUpdate(this.appleTime, dur)
+        if (!this.playRecordedForCurrent && this.appleTime >= 25 && this.currentTrack) {
+          this.playRecordedForCurrent = true
+          this.callbacks.onPlayThresholdReached(this.currentTrack)
+        }
+        if (ev.ended && !this.appleEndedFired) {
+          this.appleEndedFired = true
+          this.applePlaying = false
+          this.callbacks.onPlayStateChange(false)
+          this.callbacks.onEnded()
+        }
+      })
     }
   }
 
@@ -356,6 +389,9 @@ export class VinylAudioEngine {
   setSleepFadeMultiplier(factor: number): void {
     this.sleepFadeMultiplier = Math.max(0, Math.min(1, factor))
     this.syncMasterGain()
+    if (this.appleMode) {
+      void window.vinylAPI?.applePlaybackSetVolume(this.masterVolume * this.sleepFadeMultiplier)
+    }
   }
 
   private async applySinkIdToContext(ctx: AudioContext, deviceId: string): Promise<void> {
@@ -425,6 +461,21 @@ export class VinylAudioEngine {
       this.lastSampleTs > 0 ? Math.min(0.08, Math.max(0.001, (now - this.lastSampleTs) / 1000)) : 0.016
     this.lastSampleTs = now
 
+    if (this.appleMode) {
+      if (!this.applePlaying) {
+        this.beatImpulse *= Math.exp(-8.0 * dt)
+        return { bass: 0, mid: 0, treble: 0, beat: this.beatImpulse, energy: 0, active: false }
+      }
+      // Smooth organic simulated pulse for DRM-protected Apple MusicKit playback
+      const s = now * 0.001
+      const bass = 0.24 + 0.14 * Math.sin(s * 2.15) * Math.sin(s * 2.15)
+      const mid = 0.22 + 0.12 * (0.5 + 0.5 * Math.sin(s * 1.45 + 1.1))
+      const treble = 0.16 + 0.09 * (0.5 + 0.5 * Math.sin(s * 3.1 + 0.6))
+      const beat = 0.12 + 0.10 * Math.pow(0.5 + 0.5 * Math.sin(s * 4.3), 3)
+      const energy = Math.min(1, bass * 0.52 + mid * 0.34 + treble * 0.14)
+      return { bass, mid, treble, beat, energy, active: true }
+    }
+
     const activeAudio = this.activeDeck.audio
     if (!this.analyser || !this.freqBins || activeAudio.paused || activeAudio.ended) {
       this.beatImpulse *= Math.exp(-8.0 * dt)
@@ -472,6 +523,9 @@ export class VinylAudioEngine {
   setVolume(vol: number): void {
     this.masterVolume = Math.max(0, Math.min(1, vol))
     this.syncMasterGain()
+    if (this.appleMode) {
+      void window.vinylAPI?.applePlaybackSetVolume(this.masterVolume * this.sleepFadeMultiplier)
+    }
   }
 
   getVolume(): number {
@@ -502,6 +556,11 @@ export class VinylAudioEngine {
     this.switchingTrack = true
     this.currentTrack = null
     this.crossfadeTriggeredForCurrent = false
+    if (this.appleMode) {
+      this.appleMode = false
+      this.applePlaying = false
+      void window.vinylAPI?.applePlaybackStop()
+    }
     if (keepOutgoingForCrossfade) {
       return
     }
@@ -520,6 +579,22 @@ export class VinylAudioEngine {
     switching: boolean
     outputLatency: number
   } {
+    if (this.appleMode) {
+      const elapsed =
+        this.applePlaying && this.appleLastSyncPerf > 0
+          ? Math.max(0, Math.min(1.2, (performance.now() - this.appleLastSyncPerf) / 1000))
+          : 0
+      const dur = this.appleDuration > 0 ? this.appleDuration : this.currentTrack?.duration ?? 0
+      const interpolated = dur > 0 ? Math.min(dur, this.appleTime + elapsed) : this.appleTime + elapsed
+      return {
+        time: Math.max(0, interpolated),
+        paused: !this.applePlaying || !this.currentTrack,
+        buffering: this.switchingTrack,
+        switching: this.switchingTrack,
+        outputLatency: 0
+      }
+    }
+
     const audio = this.activeDeck.audio
     const rawTime = Number.isFinite(audio.currentTime) ? audio.currentTime : 0
     const paused = audio.paused || audio.ended || !this.currentTrack
@@ -546,6 +621,57 @@ export class VinylAudioEngine {
     url: string,
     options?: { crossfadeSec?: number; suppressNeedleSfx?: boolean }
   ): Promise<void> {
+    if (url === 'apple-musickit://play' && window.vinylAPI?.applePlaybackPlay) {
+      this.clearCrossfadeTimer()
+      this.stopCrackle()
+      for (const d of this.decks) {
+        this.releaseDeckBuffer(d)
+      }
+      this.switchingTrack = true
+      this.currentTrack = track
+      this.playRecordedForCurrent = false
+      this.crossfadeTriggeredForCurrent = false
+      this.appleMode = true
+      this.applePlaying = false
+      this.appleTime = 0
+      this.appleDuration = track.duration || 0
+      this.appleLastSyncPerf = performance.now()
+      this.appleEndedFired = false
+      this.updateMediaSessionMetadata(track)
+
+      if (this.sfx.needleDropEnabled && !options?.suppressNeedleSfx) {
+        this.playNeedleDropSfx()
+      }
+
+      const res = await window.vinylAPI.applePlaybackPlay(
+        track,
+        this.masterVolume * this.sleepFadeMultiplier
+      )
+      if (!res?.ok) {
+        this.appleMode = false
+        this.switchingTrack = false
+        throw new Error(res?.error || 'Apple MusicKit 播放不可用')
+      }
+
+      this.switchingTrack = false
+      this.applePlaying = true
+      if (res.duration && res.duration > 0) {
+        this.appleDuration = res.duration
+      }
+      this.appleLastSyncPerf = performance.now()
+      this.callbacks.onPlayStateChange(true)
+      this.callbacks.onTimeUpdate(0, this.appleDuration)
+      this.updateMediaSessionPlaybackState('playing')
+      this.syncCrackleState()
+      return
+    }
+
+    if (this.appleMode) {
+      this.appleMode = false
+      this.applePlaying = false
+      void window.vinylAPI?.applePlaybackStop()
+    }
+
     const requestedFade = Math.max(0, Math.min(8, options?.crossfadeSec ?? 0))
     const outgoingDeck = this.activeDeck
     const canCrossfade =
@@ -629,6 +755,17 @@ export class VinylAudioEngine {
   }
 
   async play(): Promise<void> {
+    if (this.appleMode) {
+      if (this.sfx.needleDropEnabled && !this.applePlaying) {
+        this.playNeedleDropSfx()
+      }
+      await window.vinylAPI?.applePlaybackResume()
+      this.applePlaying = true
+      this.appleLastSyncPerf = performance.now()
+      this.callbacks.onPlayStateChange(true)
+      this.syncCrackleState()
+      return
+    }
     const deck = this.activeDeck
     if (!deck.audio.src) return
     if (deck.audio.src.startsWith('vinyl-local://')) {
@@ -644,6 +781,13 @@ export class VinylAudioEngine {
   }
 
   pause(): void {
+    if (this.appleMode) {
+      this.applePlaying = false
+      void window.vinylAPI?.applePlaybackPause()
+      this.callbacks.onPlayStateChange(false)
+      this.syncCrackleState()
+      return
+    }
     this.clearCrossfadeTimer()
     for (const d of this.decks) {
       try {
@@ -655,6 +799,15 @@ export class VinylAudioEngine {
   }
 
   seek(timeSec: number): void {
+    if (this.appleMode) {
+      const dur = this.appleDuration > 0 ? this.appleDuration : this.currentTrack?.duration ?? 0
+      const clamped = dur > 0 ? Math.max(0, Math.min(dur - 0.1, timeSec)) : Math.max(0, timeSec)
+      this.appleTime = clamped
+      this.appleLastSyncPerf = performance.now()
+      void window.vinylAPI?.applePlaybackSeek(clamped)
+      this.callbacks.onTimeUpdate(clamped, dur)
+      return
+    }
     const audio = this.activeDeck.audio
     const dur = Number.isFinite(audio.duration) ? audio.duration : this.currentTrack?.duration ?? 0
     if (dur <= 0) return
@@ -663,7 +816,8 @@ export class VinylAudioEngine {
   }
 
   private syncCrackleState(): void {
-    if (!this.sfx.crackleEnabled || this.activeDeck.audio.paused) {
+    const isActuallyPlaying = this.appleMode ? this.applePlaying : !this.activeDeck.audio.paused
+    if (!this.sfx.crackleEnabled || !isActuallyPlaying) {
       this.stopCrackle()
       return
     }
@@ -1117,6 +1271,12 @@ export class VinylAudioEngine {
   dispose(): void {
     this.clearCrossfadeTimer()
     this.stopCrackle()
+    this.unsubAppleState?.()
+    this.unsubAppleState = null
+    if (this.appleMode) {
+      this.appleMode = false
+      void window.vinylAPI?.applePlaybackStop()
+    }
     this.crackleBuffer = null
     this.smtcArtworkCache.clear()
     for (const d of this.decks) {

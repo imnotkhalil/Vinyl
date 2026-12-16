@@ -546,6 +546,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     netease: createEmptySpace('netease'),
     qq: createEmptySpace('qq'),
     kugou: createEmptySpace('kugou'),
+    kugou_lite: createEmptySpace('kugou_lite'),
     spotify: createEmptySpace('spotify'),
     qishui: createEmptySpace('qishui'),
     bodian: createEmptySpace('bodian'),
@@ -556,6 +557,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     netease: { source: 'netease', loggedIn: false },
     qq: { source: 'qq', loggedIn: false },
     kugou: { source: 'kugou', loggedIn: false },
+    kugou_lite: { source: 'kugou_lite', loggedIn: false },
     spotify: { source: 'spotify', loggedIn: false },
     qishui: { source: 'qishui', loggedIn: false },
     bodian: { source: 'bodian', loggedIn: false },
@@ -1914,8 +1916,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       try {
         await audioEngine?.loadAndPlay(track, resolution.url, transitionOpts)
       } catch {
-        // If higher-tier codec fails to decode in Chromium, retry once on standard quality
-        if (resolution.actualQuality !== 'standard' && track.source !== 'local') {
+        // If Apple MusicKit DRM playback failed (e.g. no active subscription / offline CDM), fall back smoothly
+        if (resolution.url === 'apple-musickit://play') {
+          const fallback = await window.vinylAPI.resolveStream(track, quality, true)
+          if (get().currentTrack?.id !== track.id) return
+          set({
+            actualQuality: fallback.actualQuality,
+            streamNotice: fallback.notice ?? null,
+            streamOffsetSec: fallback.previewStartSec ?? 0
+          })
+          if (fallback.notice) {
+            get().showToast(fallback.notice)
+          }
+          if (!fallback.url) {
+            throw new Error(fallback.notice || 'Apple Music 播放失败，请确认订阅有效')
+          }
+          await audioEngine?.loadAndPlay(track, fallback.url, transitionOpts)
+        } else if (resolution.actualQuality !== 'standard' && track.source !== 'local') {
+          // If higher-tier codec fails to decode in Chromium, retry once on standard quality
           const fallback = await window.vinylAPI.resolveStream(track, 'standard')
           if (get().currentTrack?.id !== track.id) return
           set({

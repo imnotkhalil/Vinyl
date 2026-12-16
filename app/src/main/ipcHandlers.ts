@@ -16,6 +16,7 @@ import type {
 } from '../shared/types'
 import { resolveAppleMotionCover, warmAppleMusicToken } from './domain/appleMotionCover'
 import { ensureBilingualLyrics } from './domain/lyricTranslator'
+import type { AppleBridgeStateEvent, AppleMusicKitBridge } from './providers/appleMusicKitBridge'
 import type { ProviderRegistry } from './providers/registry'
 import type { VinylDatabase } from './storage/database'
 import { DiskCache } from './storage/diskCache'
@@ -26,8 +27,9 @@ export function registerIpcHandlers(deps: {
   cache: DiskCache
   registry: ProviderRegistry
   windowManager: WindowManager
+  appleBridge?: AppleMusicKitBridge
 }): void {
-  const { db, cache, registry, windowManager } = deps
+  const { db, cache, registry, windowManager, appleBridge } = deps
 
   // Pre-warm Apple Music public web JWT in background so the very first album gets ~300ms direct amp-api hits
   warmAppleMusicToken(cache)
@@ -244,8 +246,171 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle('library:search', (_e, source: MusicSource, keyword: string) => {
     return registry.get(source).search(keyword)
   })
-  ipcMain.handle('library:resolveStream', (_e, track: Track, quality: AudioQuality) => {
-    return registry.get(track.source).resolveStreamUrl(track, quality)
+  const crossSourceTrackCache = new Map<string, Track | null>()
+  const normalizeMatch = (text: string): string =>
+    text
+      .toLowerCase()
+      .replace(/[([（【][^)\]）】]*[)\]）】]/g, ' ')
+      .replace(/\b(feat|ft|with|prod|remastered|remaster|live|ver|version|radio edit|explicit)\b\.?/gi, ' ')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim()
+
+  const scoreMatch = (target: Track, cand: Track): number => {
+    const tTitle = normalizeMatch(target.title)
+    const cTitle = normalizeMatch(cand.title)
+    if (!tTitle || !cTitle) return 0
+
+    let score = 0
+    if (tTitle === cTitle) {
+      score += 65
+    } else if (tTitle.includes(cTitle) || cTitle.includes(tTitle)) {
+      const ratio = Math.min(tTitle.length, cTitle.length) / Math.max(tTitle.length, cTitle.length)
+      score += ratio >= 0.55 ? 45 : 20
+    } else {
+      const tWords = new Set(tTitle.split(' ').filter(Boolean))
+      const cWords = cTitle.split(' ').filter(Boolean)
+      const hit = cWords.filter((w) => tWords.has(w)).length
+      if (hit === 0) return 0
+      score += Math.round((hit / Math.max(tWords.size, cWords.length)) * 45)
+    }
+
+    const tArtists = target.artist
+      .split(/[/、,&]/)
+      .map(normalizeMatch)
+      .filter(Boolean)
+    const cArtistNorm = normalizeMatch(cand.artist)
+    const artistMatched = tArtists.some(
+      (a) => a && (cArtistNorm.includes(a) || a.includes(cArtistNorm))
+    )
+    if (artistMatched) {
+      score += 35
+    } else {
+      // Require strong exact title if artist script differs (e.g. localized Chinese vs English artist name)
+      score -= 10
+    }
+
+    if (target.duration > 20 && cand.duration > 20) {
+      const diff = Math.abs(target.duration - cand.duration)
+      if (diff <= 4) score += 20
+      else if (diff <= 12) score += 10
+      else if (diff > 35) score -= 25
+    }
+    return score
+  }
+
+  const resolveCrossSourceFullTrack = async (
+    track: Track,
+    quality: AudioQuality
+  ): Promise<Awaited<ReturnType<ReturnType<typeof registry.get>['resolveStreamUrl']>> | null> => {
+    const cacheKey = `${track.source}::${track.id}`
+    const cachedTrack = crossSourceTrackCache.get(cacheKey)
+    if (cachedTrack) {
+      try {
+        const res = await registry.get(cachedTrack.source).resolveStreamUrl(cachedTrack, quality)
+        if (res.url && !res.isPreviewOnly) return { ...res, notice: undefined }
+      } catch {
+        // re-search below
+      }
+    }
+
+    const candidatesToTry: MusicSource[] = ['local']
+    for (const src of ['qq', 'netease', 'kugou', 'kugou_lite', 'custom', 'bodian'] as const) {
+      try {
+        const st = await registry.getOnline(src).getAuthStatus()
+        if (st.loggedIn) candidatesToTry.push(src)
+      } catch {
+        // ignore
+      }
+    }
+
+    const cleanTitle = normalizeMatch(track.title) || track.title.trim()
+    const primaryArtist = normalizeMatch(track.artist.split(/[/、,&]/)[0] || '')
+    const query = `${cleanTitle} ${primaryArtist}`.trim()
+
+    for (const src of candidatesToTry) {
+      try {
+        const provider = registry.get(src)
+        let searchRes = await provider.search(query)
+        if (searchRes.tracks.length === 0 && cleanTitle !== query) {
+          searchRes = await provider.search(cleanTitle)
+        }
+        if (searchRes.tracks.length === 0) continue
+
+        const ranked = searchRes.tracks
+          .map((cand) => ({ cand, score: scoreMatch(track, cand) }))
+          .filter((x) => x.score >= 70)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 3)
+
+        for (const { cand } of ranked) {
+          const res = await provider.resolveStreamUrl(cand, quality)
+          if (res.url && !res.isPreviewOnly) {
+            if (crossSourceTrackCache.size >= 200) {
+              const oldest = crossSourceTrackCache.keys().next().value
+              if (oldest) crossSourceTrackCache.delete(oldest)
+            }
+            crossSourceTrackCache.set(cacheKey, cand)
+            return { ...res, notice: undefined }
+          }
+        }
+      } catch {
+        // try next connected library
+      }
+    }
+    return null
+  }
+
+  ipcMain.handle(
+    'library:resolveStream',
+    async (_e, track: Track, quality: AudioQuality, skipMusicKit = false) => {
+      // 1. For Apple Music: try official MusicKit JS v3 + CastLabs Widevine CDM full-length playback FIRST
+      if (track.source === 'apple' && !skipMusicKit && appleBridge) {
+        const tokens = await registry.apple.getPlaybackTokens()
+        if (tokens) {
+          return {
+            url: 'apple-musickit://play',
+            actualQuality: 'high' as AudioQuality,
+            requestedQuality: quality,
+            format: 'aac'
+          }
+        }
+      }
+      // 2. Fallback for Apple Music / Spotify: match full-length audio from user's connected libraries
+      if (track.source === 'apple' || track.source === 'spotify') {
+        const fullMatched = await resolveCrossSourceFullTrack(track, quality)
+        if (fullMatched) return fullMatched
+      }
+      // 3. Final fallback: platform's own stream / official preview
+      return registry.get(track.source).resolveStreamUrl(track, quality)
+    }
+  )
+
+  // ---- Official Apple MusicKit JS v3 + Widevine Playback Bridge ----
+  ipcMain.handle('applePlayback:play', async (_e, track: Track, volume: number) => {
+    if (!appleBridge) return { ok: false, error: 'Apple MusicKit 桥接未就绪' }
+    const tokens = await registry.apple.getPlaybackTokens()
+    if (!tokens) return { ok: false, error: '请先登录 Apple Music 账号' }
+    const catalogId = track.extra?.catalogId || (!track.id.startsWith('i.') ? track.id : '')
+    const libraryId = track.id.startsWith('i.') ? track.id : ''
+    return appleBridge.playTrack({
+      developerToken: tokens.developerToken,
+      musicUserToken: tokens.musicUserToken,
+      storefront: tokens.storefront,
+      catalogId,
+      libraryId,
+      volume
+    })
+  })
+  ipcMain.handle('applePlayback:resume', () => appleBridge?.resume())
+  ipcMain.handle('applePlayback:pause', () => appleBridge?.pause())
+  ipcMain.handle('applePlayback:seek', (_e, sec: number) => appleBridge?.seek(sec))
+  ipcMain.handle('applePlayback:setVolume', (_e, vol: number) => appleBridge?.setVolume(vol))
+  ipcMain.handle('applePlayback:stop', () => appleBridge?.stop())
+  ipcMain.on('applePlayback:bridgeState', (_e, payload: AppleBridgeStateEvent) => {
+    const mainWin = windowManager.getMainWindow()
+    if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.webContents.send('applePlayback:state', payload)
+    }
   })
   const rawLyricsMemCache = new Map<string, LyricResult>()
   ipcMain.handle('library:getLyrics', async (_e, track: Track, fastCacheOnly = false) => {
@@ -384,7 +549,10 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle('auth:webFallback', (_e, source: OnlineSource) => {
     return registry.getOnline(source).openWebLoginFallback()
   })
-  ipcMain.handle('auth:logout', (_e, source: OnlineSource) => {
+  ipcMain.handle('auth:logout', async (_e, source: OnlineSource) => {
+    if (source === 'apple') {
+      appleBridge?.dispose()
+    }
     return registry.getOnline(source).logout()
   })
   ipcMain.handle('customSource:getConfig', () => {
