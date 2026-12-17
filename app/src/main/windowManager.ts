@@ -942,7 +942,24 @@ export class WindowManager {
       return
     }
     if (cmd === 'openAlbum' || cmd === 'openPlayer' || cmd === 'openArtist') {
-      this.showMainWindow()
+      const win = this.mainWindow
+      const wasHiddenOrMinimized =
+        !win || win.isDestroyed() || !win.isVisible() || win.isMinimized()
+      if (win && !win.isDestroyed() && wasHiddenOrMinimized) {
+        // Hide DWM cached pre-minimize frame (e.g. Home Shelf) while Chromium wakes and paints the target view
+        win.setOpacity(0)
+        win.webContents.send('player:remote-command', cmd)
+        this.showMainWindow()
+        setTimeout(() => {
+          if (this.mainWindow && !this.mainWindow.isDestroyed()) {
+            this.mainWindow.setOpacity(1)
+          }
+        }, 140)
+      } else {
+        this.mainWindow?.webContents.send('player:remote-command', cmd)
+        this.showMainWindow()
+      }
+      return
     }
     this.mainWindow?.webContents.send('player:remote-command', cmd)
   }

@@ -445,6 +445,7 @@ interface CinemaLyricsStageProps {
   showTranslation: boolean
   palette: PaletteTheme
   showLinerNotes: boolean
+  barsHidden?: boolean
   onToggleLinerNotes: () => void
   onSeek: (sec: number) => void
 }
@@ -463,6 +464,7 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
   showTranslation,
   palette,
   showLinerNotes,
+  barsHidden = false,
   onToggleLinerNotes,
   onSeek
 }) => {
@@ -543,7 +545,7 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
       onMouseLeave={() => setHoverSeek(false)}
     >
       {/* Top Cinema Editorial Slate */}
-      <div className="cinema-header-bar">
+      <div className={`cinema-header-bar ${barsHidden ? 'is-cinema-hidden' : ''}`}>
         <button
           type="button"
           className="cinema-cover-chip"

@@ -62,7 +62,9 @@ export type BackdropStyle =
   | 'louver'
   | 'vinyl_rings'
   | 'ink_gold'
-  | 'star_trails'
+  | 'caustics'
+  | 'aurora_veil'
+  | 'eclipse_halo'
 
 export type ClockScreensaverStyle =
   | 'frosted'
@@ -404,6 +406,10 @@ export interface AppSettings {
   hotkeys: HotkeySettings
   minimizeToTray: boolean
   zenAutoFadeSec: number
+  /** Whether to auto-hide the top track pill & bottom player dock in Widescreen Cinema mode */
+  cinemaBarsAutoHide?: boolean
+  /** Idle seconds before hiding top & bottom bars in Widescreen Cinema mode (1..5s, default 3s) */
+  cinemaBarsHideSec?: number
   miniWidgetSize: number
   /** Album Wall background auto-scroll speed level (0..100, 0 = paused) */
   collageDriftSpeed?: number
@@ -544,6 +550,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   },
   minimizeToTray: true,
   zenAutoFadeSec: 3.5,
+  cinemaBarsAutoHide: false,
+  cinemaBarsHideSec: 3,
   miniWidgetSize: 220,
   collageDriftSpeed: 50,
   collageDriftDirection: 'horizontal',

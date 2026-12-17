@@ -62,6 +62,12 @@ export const SettingsDrawer: React.FC = () => {
   const showToast = useAppStore((s) => s.showToast)
 
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null)
+  const [appInfo, setAppInfo] = useState<{
+    version: string
+    electron: string
+    chrome: string
+    platform: string
+  } | null>(null)
   const [mounted, setMounted] = useState(show)
   const [visible, setVisible] = useState(false)
   const materialSaveTimerRef = useRef<number | null>(null)
@@ -91,6 +97,7 @@ export const SettingsDrawer: React.FC = () => {
   useEffect(() => {
     if (!show || !window.vinylAPI) return
     void window.vinylAPI.getCacheStats().then(setCacheStats)
+    void window.vinylAPI.getAppVersionInfo?.().then(setAppInfo)
   }, [show])
 
   if (!mounted) return null
@@ -1132,6 +1139,26 @@ export const SettingsDrawer: React.FC = () => {
             >
               清空缓存
             </button>
+          </div>
+        </section>
+
+        {/* 7. About & Version Info */}
+        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <h4 className="settings-section-title">版本信息</h4>
+          <div className="settings-list-card settings-version-card">
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+              <div style={{ fontSize: 13.5, fontWeight: 650, letterSpacing: '0.01em' }}>
+                Vinyl 黑胶桌面播放器
+              </div>
+              <div className="settings-sub-meta">
+                {appInfo
+                  ? `Electron ${appInfo.electron} · Chromium ${appInfo.chrome}`
+                  : '桌面级沉浸黑胶音乐客户端'}
+              </div>
+            </div>
+            <span className="settings-version-pill">
+              v{appInfo?.version ?? '1.4.2'}
+            </span>
           </div>
         </section>
         </div>

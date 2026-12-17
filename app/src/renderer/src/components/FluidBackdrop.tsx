@@ -17,10 +17,19 @@ const STYLE_TO_INDEX: Record<BackdropStyle, number> = {
   louver: 4,
   vinyl_rings: 5,
   ink_gold: 6,
-  star_trails: 7
+  caustics: 7,
+  aurora_veil: 8,
+  eclipse_halo: 9
 }
 
-const CRISP_MODES = new Set<BackdropStyle>(['louver', 'vinyl_rings', 'ink_gold', 'star_trails'])
+const CRISP_MODES = new Set<BackdropStyle>([
+  'louver',
+  'vinyl_rings',
+  'ink_gold',
+  'caustics',
+  'aurora_veil',
+  'eclipse_halo'
+])
 
 function hexToRgb01(hex: string): [number, number, number] {
   const clean = hex.replace('#', '')
@@ -40,7 +49,7 @@ void main() {
 
 // Multi-Mode Optical Shader
 // Soft (blur 18px): 0 Liquid | 1 Soft Prism | 2 Tranquil Ripple | 3 Cinema Bokeh
-// Crisp Architectural/Luxury (blur 0, HD): 4 Fluted Glass Louver | 5 Anisotropic Vinyl Grooves | 6 Kintsugi Ink & Gold | 7 Hasselblad Star Trails
+// Crisp Architectural/Luxury (blur 0, HD): 4 Fluted Glass Louver | 5 Anisotropic Vinyl Grooves | 6 Kintsugi Ink & Gold | 7 Abyssal Optical Caustics | 8 Nordic Aurora Veil | 9 Monumental Eclipse Halo
 const FRAG_SHADER = `
 precision highp float;
 varying vec2 vUv;
@@ -353,79 +362,210 @@ vec3 renderInkGold(vec2 uv, float aspect) {
   return col;
 }
 
-// Mode 7: Hasselblad Long-Exposure Star Trails (极夜星轨) — serene concentric celestial arcs over an alpine twilight horizon
-float hash11(float n) {
-  return fract(sin(n * 127.1 + 311.7) * 43758.5453123);
+vec2 hash22(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.xx + p3.yz) * p3.zy);
 }
 
-vec3 renderStarTrails(vec2 uv, float aspect) {
-  float t = uTime * 0.08;
+// Mode 7: Abyssal Optical Caustics (深海焦散) — dual-layer Voronoi refractive sunlight webs with micro chromatic dispersion
+float causticLayer(vec2 p, float t) {
+  vec2 n = floor(p);
+  vec2 f = fract(p);
+  float d1 = 8.0;
+  float d2 = 8.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 g = vec2(float(i), float(j));
+      vec2 o = hash22(n + g);
+      o = 0.5 + 0.42 * sin(t + 6.28318 * o);
+      vec2 r = g + o - f;
+      float d = dot(r, r);
+      if (d < d1) {
+        d2 = d1;
+        d1 = d;
+      } else if (d < d2) {
+        d2 = d;
+      }
+    }
+  }
+  float edge = sqrt(d2) - sqrt(d1);
+  return exp(-edge * 7.8) + exp(-edge * 22.0) * 0.55;
+}
+
+float sampleCaustics(vec2 p, float t) {
+  mat2 rotA = mat2(0.819, -0.574, 0.574, 0.819);
+  vec2 q1 = p * 3.1 + vec2(t * 0.14, -t * 0.09);
+  vec2 q2 = (rotA * p) * 4.7 + vec2(-t * 0.11, t * 0.13);
+  float c1 = causticLayer(q1, t * 0.72);
+  float c2 = causticLayer(q2, t * 0.58 + 2.4);
+  return c1 * 0.62 + c2 * 0.52 + c1 * c2 * 0.65;
+}
+
+vec3 renderCaustics(vec2 uv, float aspect) {
+  float t = uTime * 0.52;
   vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
 
-  // Deep alpine twilight sky + warm album-tinted atmospheric horizon glow at bottom
-  vec3 zenith = mix(vec3(0.03, 0.04, 0.075), uC3 * 0.28, 0.65);
-  vec3 midSky = mix(uC1 * 0.38, uC0 * 0.42, 0.45);
-  float horizon = exp(-pow(max(0.0, uv.y - 0.02) * 2.6, 1.7));
-  vec3 col = mix(zenith, midSky, smoothstep(0.95, 0.15, uv.y) * 0.72);
-  col += mix(uC0, uC4, 0.48) * horizon * (0.36 + uBass * 0.08);
+  // Deep translucent sunlit ocean-gallery base gradient
+  vec3 deepBase = mix(uC3 * 0.24, vec3(0.02, 0.055, 0.095), 0.48);
+  vec3 midWater = mix(uC1 * 0.44, uC0 * 0.46, smoothstep(0.05, 0.92, uv.y));
+  vec3 col = mix(deepBase, midWater, smoothstep(0.0, 0.88, uv.y) * 0.78);
 
-  // Subtle diagonal Milky Way atmospheric dust veil
-  float mwCoord = (p.x * 0.58 + p.y * 0.81);
-  float mwBand = exp(-pow((mwCoord + 0.08) * 3.1, 2.0));
-  float mwDust = smoothstep(-0.25, 0.65, fbm(p * 2.4 + vec2(1.4, -0.8)));
-  col += mix(uC2, uC4, 0.4) * mwBand * mwDust * 0.18;
+  // Subtle volumetric diagonal sunlight shafts descending from top-left
+  float shaftCoord = p.x * 0.86 + p.y * 0.44;
+  float shaft = pow(0.5 + 0.5 * sin(shaftCoord * 5.2 + fbm(p * 1.4 + t * 0.12) * 2.4), 3.0);
+  float depthFade = smoothstep(-0.55, 0.52, p.y);
+  col += mix(uC0, uC4, 0.45) * shaft * depthFade * 0.14;
 
-  // Off-center celestial pole for sweeping architectural arcs
-  vec2 pole = vec2(aspect * 0.28, 0.24);
-  vec2 dp = p - pole;
-  float r = length(dp);
-  float ang = atan(dp.y, dp.x); // -PI..PI
+  // Dual-layer Voronoi refractive caustics with subtle RGB chromatic dispersion
+  vec2 disp = vec2(0.0055, -0.0035) * (1.0 + uBass * 0.45);
+  float cR = sampleCaustics(p + disp, t);
+  float cG = sampleCaustics(p, t);
+  float cB = sampleCaustics(p - disp, t);
+  vec3 causticRGB = vec3(cR, cG, cB);
 
-  // 42 quantized orbital star-trail tracks with individualized arc lengths & starlight hues
-  float tracks = 42.0;
-  float rf = r * tracks;
-  float idx = floor(rf);
-  float fracR = fract(rf) - 0.5;
+  vec3 waterLight = mix(mix(uC2, uC4, 0.58), vec3(0.84, 0.96, 1.0), 0.36);
+  float focusMask = smoothstep(-0.62, 0.42, p.y) * 0.85 + 0.15;
+  col += waterLight * causticRGB * focusMask * (0.28 + uMid * 0.12 + uBeat * 0.08);
 
-  float seedA = hash11(idx * 1.37 + 2.1);
-  float seedB = hash11(idx * 3.91 + 5.7);
-  float seedC = hash11(idx * 7.13 + 1.3);
+  // Crisp bright filament highlights where caustic ridges intersect
+  float peak = smoothstep(1.05, 1.95, cG);
+  col += mix(vec3(0.95, 0.99, 1.0), uC4, 0.32) * peak * focusMask * (0.24 + uTreble * 0.16);
+  return col;
+}
 
-  // Only populate ~68% of tracks so dark sky breathing room feels like real astrophotography
-  float activeTrack = step(0.30, seedA);
-  float radialLine = exp(-pow(fracR * (9.5 + seedB * 5.0), 2.0));
+// Mode 8: Nordic Aurora Veil (极光丝幕) — layered 3D folded polar magnetic plasma curtains with vertical striations
+vec3 renderAuroraVeil(vec2 uv, float aspect) {
+  float t = uTime * 0.24;
+  vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
 
-  // Sweeping arc segment per track slowly rotating clockwise around the celestial pole
-  float rotAng = ang + t * (0.18 + seedB * 0.06) + seedA * 6.28318;
-  float arcPhase = fract(rotAng / 6.28318);
-  float arcLen = 0.16 + seedC * 0.44;
-  // Smooth tapered tail -> crisp luminous star head
-  float inArc = smoothstep(0.0, 0.04, arcPhase) * (1.0 - smoothstep(arcLen - 0.02, arcLen, arcPhase));
-  float tailTaper = pow(clamp(arcPhase / max(0.05, arcLen), 0.0, 1.0), 1.65);
-  float starHead = exp(-pow((arcPhase - arcLen + 0.015) * 48.0, 2.0));
+  // Velvety Nordic twilight sky with subtle album atmosphere
+  vec3 zenith = mix(vec3(0.018, 0.024, 0.048), uC3 * 0.22, 0.58);
+  vec3 horizonCol = mix(uC1 * 0.34, uC0 * 0.30, 0.45);
+  vec3 col = mix(horizonCol, zenith, smoothstep(0.0, 0.82, uv.y));
 
-  // Starlight color temperature: warm champagne, crisp silver-white, or album accent tint
-  vec3 starHue = seedB < 0.35
-    ? vec3(0.98, 0.87, 0.68)
-    : (seedB < 0.72 ? vec3(0.86, 0.92, 1.0) : mix(vec3(0.95, 0.94, 1.0), uC4, 0.62));
+  // Mirror-lake reflection coordinate below y = 0.20
+  float isWater = 1.0 - smoothstep(0.16, 0.24, uv.y);
+  vec2 sampleUv = uv;
+  if (uv.y < 0.22) {
+    float ry = 0.22 + (0.22 - uv.y) * 1.35;
+    float rippleX = sin(uv.y * 95.0 - t * 4.2 + fbm(vec2(p.x * 3.0, t)) * 3.0) * 0.012;
+    sampleUv = vec2(uv.x + rippleX, ry);
+  }
+  vec2 sp = (sampleUv - 0.5) * vec2(aspect, 1.0);
 
-  float skyMask = smoothstep(0.04, 0.22, uv.y) * smoothstep(0.04, 0.12, r);
-  float trailLum = activeTrack * radialLine * skyMask * (inArc * tailTaper * (0.34 + seedC * 0.28) + starHead * 0.42);
+  vec3 auroraAccum = vec3(0.0);
+  // Three independent folded curtain sheets sweeping across the frame
+  for (int i = 0; i < 3; i++) {
+    float fi = float(i);
+    float speed = 0.65 + fi * 0.22;
+    float xFreq = 1.45 + fi * 0.42;
+    float wave =
+      sin(sp.x * xFreq + t * speed + fi * 2.1) * 0.13 +
+      sin(sp.x * (xFreq * 2.1) - t * speed * 0.72 + fi * 1.3) * 0.055 +
+      (fbm(vec2(sp.x * 1.2 + t * 0.18 + fi * 3.1, fi * 1.7)) - 0.5) * 0.14;
 
-  // Second interleaved half-step track layer for richer depth without clutter
-  float rf2 = r * tracks + 0.5;
-  float idx2 = floor(rf2);
-  float fracR2 = fract(rf2) - 0.5;
-  float s2A = hash11(idx2 * 2.41 + 9.3);
-  float s2B = hash11(idx2 * 5.17 + 4.1);
-  float radialLine2 = exp(-pow(fracR2 * 12.0, 2.0));
-  float arcPhase2 = fract((ang + t * 0.15 + s2A * 6.28318) / 6.28318);
-  float arcLen2 = 0.12 + s2B * 0.28;
-  float inArc2 = smoothstep(0.0, 0.04, arcPhase2) * (1.0 - smoothstep(arcLen2 - 0.02, arcLen2, arcPhase2));
-  float trailLum2 = step(0.54, s2A) * radialLine2 * skyMask * inArc2 * pow(clamp(arcPhase2 / arcLen2, 0.0, 1.0), 1.8) * 0.28;
+    float baseY = -0.06 + fi * 0.11 + wave;
+    float dy = sp.y - baseY;
 
-  col += starHue * trailLum * (0.85 + uMid * 0.14 + uTreble * 0.12);
-  col += mix(vec3(0.84, 0.90, 1.0), uC4, 0.4) * trailLum2;
+    // Sharp luminous lower hem rising into tall gossamer vertical curtain rays
+    float hem = smoothstep(-0.045, 0.012, dy);
+    float heightFade = exp(-max(0.0, dy) * (4.1 - fi * 0.55));
+    float curtainEnv = hem * heightFade;
+
+    // Fine vertical magnetic-field striations gliding along the fold
+    float foldShift = sp.x * (14.0 + fi * 5.0) + sin(sp.x * 2.4 - t * 0.45) * 3.6 + t * (0.7 + fi * 0.25);
+    float rays =
+      0.52 +
+      0.30 * sin(foldShift) +
+      0.18 * sin(foldShift * 2.37 - t * 0.9 + fi * 1.9);
+    rays *= smoothstep(-0.1, 0.75, fbm(vec2(sp.x * 3.4 - t * 0.2, dy * 1.5 + fi * 2.3)));
+
+    // Chromatic curtain altitude palette: vibrant lower hem -> album iridescent mid -> ethereal upper violet/rose
+    vec3 hemCol = i == 0
+      ? mix(vec3(0.22, 0.95, 0.72), uC4, 0.55)
+      : (i == 1 ? mix(uC0, vec3(0.32, 0.86, 1.0), 0.42) : mix(uC2, uC4, 0.65));
+    vec3 upperCol = i == 0
+      ? mix(uC2, vec3(0.56, 0.32, 0.96), 0.48)
+      : (i == 1 ? mix(uC4, vec3(0.88, 0.36, 0.74), 0.36) : mix(uC0, uC1, 0.5));
+    vec3 sheetCol = mix(hemCol, upperCol, smoothstep(0.02, 0.34, dy));
+
+    // Extra crisp bright lower edge filament
+    float edgeGlow = exp(-pow((dy - 0.008) * 34.0, 2.0)) * 0.55;
+    auroraAccum += sheetCol * (curtainEnv * rays * (0.48 + uMid * 0.14) + edgeGlow * rays * (0.35 + uBeat * 0.14));
+  }
+
+  // Blend sky aurora + softened dark water reflection at the bottom
+  float reflectAtten = mix(1.0, 0.42, isWater);
+  col += auroraAccum * reflectAtten * (0.92 + uBass * 0.12);
+
+  // Subtle glassy shoreline mist seam
+  float shoreLine = exp(-pow((uv.y - 0.21) * 44.0, 2.0));
+  col += mix(uC4, vec3(0.85, 0.95, 1.0), 0.4) * shoreLine * 0.08;
+  return col;
+}
+
+// Mode 9: Monumental Eclipse Halo (日蚀曜环) — Minimalist James Turrell light aperture & total eclipse corona on matte 70mm film-grain obsidian
+vec3 renderEclipseHalo(vec2 uv, float aspect) {
+  float t = uTime * 0.32;
+  vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+
+  // Keep the monumental eclipse aperture mathematically dead-center in the viewport
+  vec2 center = vec2(0.0);
+  vec2 q = p - center;
+  float d = length(q);
+  float ang = atan(q.y, q.x);
+  vec2 dir = q / max(0.0001, d);
+
+  // Architectural matte dark gallery canvas anchored to the album's deepest tone
+  float diagWash = smoothstep(-0.95, 0.95, p.x * 0.72 + p.y * 0.68);
+  vec3 obsidian = mix(vec3(0.026, 0.028, 0.036), uC3 * 0.34, 0.54);
+  vec3 ambientWall = mix(uC1 * 0.22, uC0 * 0.24, diagWash);
+  vec3 col = mix(obsidian, ambientWall, 0.42);
+
+  // Monumental circular eclipse geometry
+  float r = 0.372 + uBass * 0.015 + uBeat * 0.008;
+  float outside = max(0.0, d - r);
+  float inside = max(0.0, r - d);
+
+  // Whisper-soft organic corona modulation (silky atmospheric scattering, zero clutter)
+  float coronaDrift = fbm(dir * 1.9 + vec2(t * 0.16, -t * 0.12)) * 0.5 + 0.5;
+  float outerFeather = exp(-outside * (4.15 - coronaDrift * 0.85));
+  float wideAtmosphere = exp(-outside * 1.65) * (0.28 + 0.12 * coronaDrift);
+
+  // Twin slowly orbiting crescent arcs along the eclipse rim (warm champagne + cool gallery fill)
+  float keyAngle = t * 0.22 + 0.65;
+  float rimAngle = keyAngle + 3.14159 + 0.32 * sin(t * 0.15);
+  float keyArc = pow(max(0.0, cos(ang - keyAngle) * 0.5 + 0.5), 2.35);
+  float fillArc = pow(max(0.0, cos(ang - rimAngle) * 0.5 + 0.5), 3.10);
+
+  // Palette-harmonized corona colors
+  vec3 coronaPrimary = mix(uC0, uC2, smoothstep(0.12, 0.88, coronaDrift));
+  vec3 coronaWarm = mix(uC4, vec3(0.98, 0.95, 0.90), 0.42);
+  vec3 coronaCool = mix(uC1, uC2, 0.62);
+
+  // Broad atmospheric bloom radiating gently behind the velvet disc
+  col += coronaPrimary * wideAtmosphere * (0.52 + uMid * 0.12);
+  col += mix(coronaCool, coronaWarm, keyArc) * outerFeather * (0.58 + keyArc * 0.34 + uBass * 0.10);
+
+  // Razor-clean luminous rim & diamond-ring grazing flare
+  float razorRing = exp(-abs(d - r) * 38.0);
+  float softHalo = exp(-abs(d - r) * 11.5);
+  col += coronaWarm * razorRing * (0.26 + keyArc * 0.88 + uBeat * 0.16);
+  col += coronaCool * razorRing * (0.14 + fillArc * 0.44 + uTreble * 0.08);
+  col += mix(coronaPrimary, coronaWarm, keyArc * 0.72) * softHalo * (0.22 + keyArc * 0.28);
+
+  // Velvet dark inner umbra with subtle inward rim bleed (physical suspended monolith feel)
+  float umbraMask = smoothstep(r + 0.008, r - 0.018, d);
+  vec3 umbraCore = mix(vec3(0.022, 0.024, 0.032), uC3 * 0.22, 0.44);
+  float innerRimBleed = exp(-inside * 14.0) * (0.22 + keyArc * 0.34);
+  vec3 umbraCol = umbraCore + mix(coronaPrimary, coronaWarm, keyArc * 0.6) * innerRimBleed;
+  col = mix(col, umbraCol, umbraMask * 0.92);
+
+  // Tactile 70mm fine matte film grain (spatially anchored, crisp, eliminates gradient banding)
+  float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+  col += grain * 0.024;
+
   return col;
 }
 
@@ -447,8 +587,12 @@ void main() {
     col = renderVinylRings(uv, aspect);
   } else if (uMode < 6.5) {
     col = renderInkGold(uv, aspect);
+  } else if (uMode < 7.5) {
+    col = renderCaustics(uv, aspect);
+  } else if (uMode < 8.5) {
+    col = renderAuroraVeil(uv, aspect);
   } else {
-    col = renderStarTrails(uv, aspect);
+    col = renderEclipseHalo(uv, aspect);
   }
 
   // Preserve exact original punchy post-processing for Prism (mode 1); keep gentle roll-off on other modes

@@ -789,10 +789,11 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!isActive || e.button !== 0) return
+    const m = motionRef.current
+    m.moved = false
     const target = e.target as HTMLElement
     if (target.closest('button') || target.closest('.cf-scrubber-zone')) return
 
-    const m = motionRef.current
     cancelRoulette()
     m.dragging = true
     m.startX = e.clientX
@@ -800,7 +801,6 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     m.startPos = m.pos
     m.target = m.pos
     m.velocity = 0
-    m.moved = false
     m.lastMoveTime = performance.now()
   }
 
@@ -828,6 +828,11 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     if (Math.abs(m.velocity) < 0.04) {
       m.velocity = 0
       m.target = clampPos(Math.round(m.target), itemsCountRef.current)
+    }
+    if (m.moved) {
+      window.setTimeout(() => {
+        motionRef.current.moved = false
+      }, 0)
     }
   }
 
@@ -925,7 +930,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
 
   const handleQuickPlayClick = async (item: CoverFlowItem, e: React.MouseEvent) => {
     e.stopPropagation()
-    if (motionRef.current.moved) return
+    motionRef.current.moved = false
     setQuickLoadingId(item.id)
     try {
       await onQuickPlayItem(item)
@@ -956,10 +961,12 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     <div
       ref={stageRef}
       className="cf-stage-root"
+      onDragStart={(e) => e.preventDefault()}
       onWheel={handleWheel}
       onPointerDown={handleStagePointerDown}
       onPointerMove={handleStagePointerMove}
       onPointerUp={handleStagePointerUp}
+      onPointerCancel={handleStagePointerUp}
       onPointerLeave={handleStagePointerUp}
     >
       {/* Editorial Album Title + Artist positioned cleanly ABOVE the focal cover */}
@@ -1105,6 +1112,10 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
                   <button
                     type="button"
                     className={`cf-center-play ${hoveredCenter || isQuickLoading ? 'is-visible' : ''}`}
+                    onPointerDown={(e) => {
+                      e.stopPropagation()
+                      motionRef.current.moved = false
+                    }}
                     onClick={(e) => void handleQuickPlayClick(item, e)}
                     title={
                       isThisPlaying

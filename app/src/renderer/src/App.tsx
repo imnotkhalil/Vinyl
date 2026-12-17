@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'rea
 import { ChevronLeft, LayoutGrid, Library } from 'lucide-react'
 import { AddToPlaylistModal } from './components/AddToPlaylistModal'
 import { AlbumDetail } from './components/AlbumDetail'
+import { ArtistDetail } from './components/ArtistDetail'
 import { AuthModal } from './components/AuthModal'
 import { FloatingDock } from './components/FloatingDock'
 import { LaunchSplash } from './components/LaunchSplash'
@@ -14,9 +15,6 @@ import { VinylPlayer } from './components/VinylPlayer'
 
 const AlbumCollageView = lazy(() =>
   import('./components/AlbumCollageView').then((m) => ({ default: m.AlbumCollageView }))
-)
-const ArtistDetail = lazy(() =>
-  import('./components/ArtistDetail').then((m) => ({ default: m.ArtistDetail }))
 )
 const SearchOverlay = lazy(() =>
   import('./components/SearchOverlay').then((m) => ({ default: m.SearchOverlay }))
@@ -43,6 +41,7 @@ export const App: React.FC = () => {
   const activeView = useAppStore((s) => s.activeView)
   const previousView = useAppStore((s) => s.previousView)
   const viewStack = useAppStore((s) => s.viewStack)
+  const instantUpperReveal = useAppStore((s) => s.instantUpperReveal)
   const isFullscreen = useAppStore((s) => s.isFullscreen)
   const isFullscreenTransitioning = useAppStore((s) => s.isFullscreenTransitioning)
   const showSourceHub = useAppStore((s) => s.showSourceHub)
@@ -111,6 +110,7 @@ export const App: React.FC = () => {
   const toggleFullscreen = useAppStore((s) => s.toggleFullscreen)
 
   const [zenHidden, setZenHidden] = useState(false)
+  const [cinemaBarsHidden, setCinemaBarsHidden] = useState(false)
   const [dockHovering, setDockHovering] = useState(false)
   const [showLaunchSplash, setShowLaunchSplash] = useState(true)
   const [windowBackgrounded, setWindowBackgrounded] = useState<boolean>(() => isWindowBackgrounded())
@@ -338,7 +338,14 @@ export const App: React.FC = () => {
   ])
 
   const collageAlive =
-    activeView === 'collage' || exitingToShelf === 'collage' || exitingToCollage !== null
+    activeView === 'collage' ||
+    exitingToShelf === 'collage' ||
+    exitingToCollage !== null ||
+    ((activeView === 'albumDetail' ||
+      activeView === 'playlistDetail' ||
+      activeView === 'artistDetail' ||
+      activeView === 'player') &&
+      (previousView === 'collage' || viewStack.includes('collage')))
 
   const searchAlive =
     activeView === 'search' ||
@@ -391,7 +398,7 @@ export const App: React.FC = () => {
     const isCrossOutgoing = outgoingUpperSlot === slot && Boolean(outgoingUpperRole)
     if (!isActive && !isExitingToBase && !isCrossOutgoing) return null
 
-    const noEnter = isActive && noEnterSlot === slot
+    const noEnter = isActive && (noEnterSlot === slot || instantUpperReveal)
     const classes = ['view-layer-overlay', 'is-upper']
     if (noEnter) {
       classes.push('is-no-enter')
@@ -495,7 +502,11 @@ export const App: React.FC = () => {
               className={playerSlotState.className}
               aria-hidden={playerSlotState.hidden}
             >
-              <VinylPlayer onZenChange={setZenHidden} dockHovering={dockHovering} />
+              <VinylPlayer
+                onZenChange={setZenHidden}
+                onCinemaBarsHiddenChange={setCinemaBarsHidden}
+                dockHovering={dockHovering}
+              />
             </div>
           )}
 
@@ -505,9 +516,7 @@ export const App: React.FC = () => {
               className={artistSlotState.className}
               aria-hidden={artistSlotState.hidden}
             >
-              <Suspense fallback={null}>
-                <ArtistDetail />
-              </Suspense>
+              <ArtistDetail />
             </div>
           )}
         </main>
@@ -550,8 +559,13 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Bottom Center Floating Capsule (progress bar NEVER auto-hides on Player; hidden on Collage) */}
-      {!hibernated && <FloatingDock onHoverChange={setDockHovering} />}
+      {/* Bottom Center Floating Capsule (auto-hides in Cinema mode when enabled; hidden on Collage) */}
+      {!hibernated && (
+        <FloatingDock
+          onHoverChange={setDockHovering}
+          cinemaHidden={activeView === 'player' && cinemaBarsHidden}
+        />
+      )}
 
       {/* Bottom-Left Hi-Fi Smoked-Glass Platform Pill (hidden on Player, Collage & Album/Playlist Detail) */}
       {!hibernated &&

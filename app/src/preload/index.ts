@@ -69,6 +69,13 @@ const vinylAPI = {
       // ignore
     }
   },
+  // App info
+  getAppVersionInfo: (): Promise<{
+    version: string
+    electron: string
+    chrome: string
+    platform: string
+  }> => ipcRenderer.invoke('app:getVersionInfo'),
   // Window
   minimizeWindow: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
   maximizeWindow: (): Promise<boolean> => ipcRenderer.invoke('window:maximize'),

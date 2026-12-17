@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
+  Check,
   Disc3,
   ExternalLink,
   FolderPlus,
@@ -10,10 +11,13 @@ import {
   RefreshCw,
   Server,
   Settings2,
+  Smartphone,
   Trash2,
+  User,
   X
 } from 'lucide-react'
 import type {
+  AuthUserProfile,
   CustomSourceProtocol,
   MusicSource,
   OnlineSource,
@@ -87,13 +91,21 @@ export const AuthModal: React.FC = () => {
 
   const [session, setSession] = useState<QrLoginSession | null>(null)
   const [wxSession, setWxSession] = useState<QrLoginSession | null>(null)
-  const [qmAppSession, setQmAppSession] = useState<QrLoginSession | null>(null)
   const [statusText, setStatusText] = useState('正在生成二维码...')
   const [qrLoading, setQrLoading] = useState(false)
   const [fallbackBusy, setFallbackBusy] = useState(false)
   const [syncing, setSyncing] = useState(false)
   const [expired, setExpired] = useState(false)
+  const [loginStage, setLoginStage] = useState<
+    'waiting' | 'scanned' | 'connecting' | 'welcome' | 'exiting'
+  >('waiting')
+  const [welcomeProfile, setWelcomeProfile] = useState<{
+    source: OnlineSource
+    profile?: AuthUserProfile
+  } | null>(null)
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const celebrateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const celebratingRef = useRef(false)
   const qrGenRef = useRef(0)
   const pollInFlightRef = useRef(false)
 
@@ -122,6 +134,40 @@ export const AuthModal: React.FC = () => {
   const isLoggedIn = Boolean(onlineAuth?.loggedIn)
   const supportsQr = isOnline && !isCustom && QR_SUPPORTED_SOURCES.has(selectedSource as OnlineSource)
 
+  const runLoginCelebration = useCallback(
+    async (target: OnlineSource, initialProfile?: AuthUserProfile) => {
+      celebratingRef.current = true
+      stopPolling()
+      setLoginStage('connecting')
+      setStatusText('正在连接账号...')
+      try {
+        await refreshAuthStatuses()
+        const latestProfile =
+          useAppStore.getState().authStatuses[target]?.profile ?? initialProfile
+        await setActiveSource(target)
+        void refreshSource(target)
+        setWelcomeProfile({ source: target, profile: latestProfile })
+        setLoginStage('welcome')
+        if (celebrateTimerRef.current) clearTimeout(celebrateTimerRef.current)
+        celebrateTimerRef.current = setTimeout(() => {
+          setLoginStage('exiting')
+          celebrateTimerRef.current = setTimeout(() => {
+            celebratingRef.current = false
+            setLoginStage('waiting')
+            setWelcomeProfile(null)
+            closeSourceHub()
+          }, 320)
+        }, 1150)
+      } catch {
+        celebratingRef.current = false
+        setLoginStage('waiting')
+        setWelcomeProfile(null)
+        closeSourceHub()
+      }
+    },
+    [closeSourceHub, refreshAuthStatuses, refreshSource, setActiveSource, stopPolling]
+  )
+
   const initQr = useCallback(
     async (target: OnlineSource) => {
       stopPolling()
@@ -129,37 +175,34 @@ export const AuthModal: React.FC = () => {
       pollInFlightRef.current = false
       setQrLoading(true)
       setExpired(false)
+      setLoginStage('waiting')
+      setWelcomeProfile(null)
       setSession(null)
       setWxSession(null)
-      setQmAppSession(null)
       setStatusText(
         target === 'qq'
-          ? '正在同时生成 QQ / 微信 / QQ音乐 App 扫码二维码...'
+          ? '正在同时生成 QQ 与微信登录二维码...'
           : '正在向平台请求登录二维码...'
       )
       try {
         if (target === 'qq') {
-          const [qqRes, wxRes, appRes] = await Promise.allSettled([
+          const [qqRes, wxRes] = await Promise.allSettled([
             window.vinylAPI.startQrLogin('qq', 'qq'),
-            window.vinylAPI.startQrLogin('qq', 'wechat'),
-            window.vinylAPI.startQrLogin('qq', 'qqmusic')
+            window.vinylAPI.startQrLogin('qq', 'wechat')
           ])
           if (gen !== qrGenRef.current) return
           const qqQr = qqRes.status === 'fulfilled' ? qqRes.value : null
           const wxQr = wxRes.status === 'fulfilled' ? wxRes.value : null
-          const appQr = appRes.status === 'fulfilled' ? appRes.value : null
-          if (!qqQr && !wxQr && !appQr) {
+          if (!qqQr && !wxQr) {
             throw new Error('二维码暂不可用，请点击下方全屏官网登录')
           }
           setSession(qqQr)
           setWxSession(wxQr)
-          setQmAppSession(appQr)
-          setStatusText('支持手机 QQ / 微信 / QQ音乐 App 任一应用直接扫码登录')
+          setStatusText('支持手机 QQ 或微信直接扫码登录')
           setQrLoading(false)
 
           let qqAlive = Boolean(qqQr)
           let wxAlive = Boolean(wxQr)
-          let appAlive = Boolean(appQr)
 
           pollTimerRef.current = setInterval(async () => {
             if (pollInFlightRef.current || gen !== qrGenRef.current) return
@@ -167,23 +210,22 @@ export const AuthModal: React.FC = () => {
             try {
               const tasks: Array<
                 Promise<{
-                  kind: 'qq' | 'wechat' | 'qqmusic'
+                  kind: 'qq' | 'wechat'
                   res: Awaited<ReturnType<typeof window.vinylAPI.pollQrLogin>>
                 }>
               > = []
               if (qqQr && qqAlive) {
                 tasks.push(
-                  window.vinylAPI.pollQrLogin('qq', qqQr.sessionId).then((res) => ({ kind: 'qq', res }))
+                  window.vinylAPI
+                    .pollQrLogin('qq', qqQr.sessionId)
+                    .then((res) => ({ kind: 'qq', res }))
                 )
               }
               if (wxQr && wxAlive) {
                 tasks.push(
-                  window.vinylAPI.pollQrLogin('qq', wxQr.sessionId).then((res) => ({ kind: 'wechat', res }))
-                )
-              }
-              if (appQr && appAlive) {
-                tasks.push(
-                  window.vinylAPI.pollQrLogin('qq', appQr.sessionId).then((res) => ({ kind: 'qqmusic', res }))
+                  window.vinylAPI
+                    .pollQrLogin('qq', wxQr.sessionId)
+                    .then((res) => ({ kind: 'wechat', res }))
                 )
               }
               const settled = await Promise.allSettled(tasks)
@@ -192,26 +234,22 @@ export const AuthModal: React.FC = () => {
                 if (item.status !== 'fulfilled') continue
                 const { kind, res } = item.value
                 if (res.status === 'confirmed') {
-                  stopPolling()
-                  await refreshAuthStatuses()
-                  await setActiveSource('qq')
-                  await refreshSource('qq')
-                  showToast(`${SOURCE_META.qq.label} 登录成功`)
-                  closeSourceHub()
+                  await runLoginCelebration('qq', res.profile)
                   return
                 }
                 if (res.status === 'scanned') {
-                  setStatusText(res.message)
+                  setLoginStage('scanned')
+                  setStatusText(res.message || '扫码成功！请在手机上确认。')
                 } else if (res.status === 'expired' || res.status === 'error') {
                   if (kind === 'qq') qqAlive = false
-                  else if (kind === 'wechat') wxAlive = false
-                  else appAlive = false
+                  else wxAlive = false
                   if (res.status === 'error' && res.message) {
                     setStatusText(res.message)
                   }
                 }
               }
-              if (!qqAlive && !wxAlive && !appAlive) {
+              if (!qqAlive && !wxAlive) {
+                setLoginStage('waiting')
                 setExpired(true)
                 setStatusText('二维码已过期，请点击刷新')
                 stopPolling()
@@ -219,7 +257,7 @@ export const AuthModal: React.FC = () => {
             } finally {
               pollInFlightRef.current = false
             }
-          }, 1600)
+          }, 1400)
           return
         }
 
@@ -235,24 +273,25 @@ export const AuthModal: React.FC = () => {
           try {
             const res = await window.vinylAPI.pollQrLogin(target, qr.sessionId)
             if (gen !== qrGenRef.current) return
-            setStatusText(res.message)
-            if (res.status === 'expired' || res.status === 'error') {
+            if (res.status === 'scanned') {
+              setLoginStage('scanned')
+              setStatusText(res.message || '扫码成功！请在手机上确认。')
+            } else if (res.status === 'expired' || res.status === 'error') {
+              setLoginStage('waiting')
+              setStatusText(res.message)
               setExpired(true)
               stopPolling()
             } else if (res.status === 'confirmed') {
-              stopPolling()
-              await refreshAuthStatuses()
-              await setActiveSource(target)
-              await refreshSource(target)
-              showToast(`${SOURCE_META[target].label} 登录成功`)
-              closeSourceHub()
+              await runLoginCelebration(target, res.profile)
+            } else if (res.message) {
+              setStatusText(res.message)
             }
           } catch {
             // keep polling unless expired
           } finally {
             pollInFlightRef.current = false
           }
-        }, 1600)
+        }, 1400)
       } catch (err) {
         if (gen !== qrGenRef.current) return
         setQrLoading(false)
@@ -260,19 +299,20 @@ export const AuthModal: React.FC = () => {
         setStatusText(err instanceof Error ? err.message : '原生二维码获取失败，可使用全屏官网登录')
       }
     },
-    [closeSourceHub, refreshAuthStatuses, refreshSource, setActiveSource, showToast, stopPolling]
+    [runLoginCelebration, stopPolling]
   )
 
   useEffect(() => {
+    if (celebratingRef.current) return
     if (!showSourceHub || !isOnline || isLoggedIn || !supportsQr) {
       qrGenRef.current += 1
       stopPolling()
       setSession(null)
       setWxSession(null)
-      setQmAppSession(null)
       setStatusText('')
       setQrLoading(false)
       setExpired(false)
+      setLoginStage('waiting')
       return
     }
     void initQr(selectedSource as OnlineSource)
@@ -281,6 +321,12 @@ export const AuthModal: React.FC = () => {
       stopPolling()
     }
   }, [showSourceHub, isOnline, isLoggedIn, supportsQr, selectedSource, initQr, stopPolling])
+
+  useEffect(() => {
+    return () => {
+      if (celebrateTimerRef.current) clearTimeout(celebrateTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     if (!showSourceHub || selectedSource !== 'custom') return
@@ -341,12 +387,11 @@ export const AuthModal: React.FC = () => {
         setCustomFeedback({ ok: false, text: res.message || '连接验证失败' })
         return
       }
-      await refreshAuthStatuses()
-      await setActiveSource('custom')
-      await refreshSource('custom')
-      showToast(res.message || '自定义音源已连接')
       setEditingCustom(false)
-      closeSourceHub()
+      await runLoginCelebration('custom', {
+        userId: baseUrl,
+        nickname: customName.trim() || '自定义音源'
+      })
     } catch (err) {
       setCustomFeedback({
         ok: false,
@@ -363,12 +408,8 @@ export const AuthModal: React.FC = () => {
     stopPolling()
     setFallbackBusy(true)
     try {
-      await window.vinylAPI.openWebLoginFallback(target)
-      await refreshAuthStatuses()
-      await setActiveSource(target)
-      await refreshSource(target)
-      showToast(`${SOURCE_META[target].label} 登录成功`)
-      closeSourceHub()
+      const auth = await window.vinylAPI.openWebLoginFallback(target)
+      await runLoginCelebration(target, auth?.profile)
     } catch (err) {
       setStatusText(err instanceof Error ? err.message : '官方窗口登录未完成')
     } finally {
@@ -385,6 +426,7 @@ export const AuthModal: React.FC = () => {
       if (selectedSource === 'local') {
         await rescanLocalFolders()
       } else {
+        await refreshAuthStatuses()
         await refreshSource(selectedSource)
       }
       showToast(`已同步 ${meta.label} 曲库数据`)
@@ -402,13 +444,59 @@ export const AuthModal: React.FC = () => {
     showToast(`已退出 ${SOURCE_META[target].label}`)
   }
 
+  const welcomeMeta = welcomeProfile ? SOURCE_META[welcomeProfile.source] : meta
+  const isCelebrating = loginStage === 'welcome' || loginStage === 'exiting'
+
   return (
-    <div className="modal-backdrop source-hub-backdrop" onClick={closeSourceHub}>
+    <div
+      className={`modal-backdrop source-hub-backdrop ${loginStage === 'exiting' ? 'is-exiting' : ''}`}
+      onClick={() => {
+        if (!isCelebrating) closeSourceHub()
+      }}
+    >
       <div
-        className="source-hub-modal"
+        className={`source-hub-modal ${isCelebrating ? 'is-celebrating' : ''} ${
+          loginStage === 'exiting' ? 'is-exiting' : ''
+        }`}
         style={{ '--hub-glow': meta.glowColor, '--hub-ring': meta.ringColor } as React.CSSProperties}
         onClick={(e) => e.stopPropagation()}
       >
+        {/* Full-Modal Brand-Gradient Celebration Overlay (Folia-inspired Welcome Back) */}
+        {isCelebrating && welcomeProfile && (
+          <div
+            className="source-hub-welcome-stage"
+            style={{ background: welcomeMeta.badgeBg }}
+          >
+            <div className="source-hub-welcome-watermark" aria-hidden="true">
+              {welcomeMeta.badgeText}
+            </div>
+            <div className="source-hub-welcome-rings" aria-hidden="true" />
+            <div className="source-hub-welcome-hero">
+              <div className="source-hub-welcome-avatar-wrap">
+                {welcomeProfile.profile?.avatarUrl ? (
+                  <img
+                    src={welcomeProfile.profile.avatarUrl}
+                    alt={welcomeProfile.profile.nickname}
+                    className="source-hub-welcome-avatar"
+                  />
+                ) : (
+                  <div className="source-hub-welcome-avatar is-fallback">
+                    <User size={34} strokeWidth={1.6} />
+                  </div>
+                )}
+                <span className="source-hub-welcome-check">
+                  <Check size={13} strokeWidth={3} />
+                </span>
+              </div>
+              <div className="source-hub-welcome-copy">
+                <div className="source-hub-welcome-kicker">欢迎回来</div>
+                <div className="source-hub-welcome-name">
+                  {welcomeProfile.profile?.nickname || `${welcomeMeta.label} 用户`}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
         {/* Left Studio Signal-Source Sidebar */}
         <aside className="source-hub-sidebar">
           {isFirstRunLogin ? (
@@ -782,12 +870,40 @@ export const AuthModal: React.FC = () => {
               </div>
             </div>
           ) : !supportsQr ? (
-            <div className="source-hub-content">
-              <div className="source-hub-vinyl-stage">
-                <div className="source-hub-vinyl-grooves" aria-hidden="true" />
+            <div className="source-hub-content" key={`web-${selectedSource}`}>
+              <div className={`source-hub-vinyl-stage is-brand-anim is-src-${selectedSource}`}>
+                <div className="source-hub-vinyl-grooves spinning-slow" aria-hidden="true" />
+                {selectedSource === 'spotify' && (
+                  <div className="source-brand-fx-arcs" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                )}
+                {selectedSource === 'qishui' && (
+                  <div className="source-brand-fx-bubbles" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                )}
+                {selectedSource === 'bodian' && (
+                  <div className="source-brand-fx-dots" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                )}
+                {selectedSource === 'apple' && (
+                  <div className="source-brand-fx-prism" aria-hidden="true" />
+                )}
                 <div className="source-hub-profile-avatar-wrap">
                   <div
-                    className="source-hub-profile-avatar source-hub-profile-avatar-fallback"
+                    className={`source-hub-profile-avatar source-hub-profile-avatar-fallback is-brand-emblem ${
+                      fallbackBusy ? 'is-pulsing' : ''
+                    }`}
                     style={{
                       background: meta.badgeBg,
                       color: meta.badgeColor,
@@ -834,23 +950,33 @@ export const AuthModal: React.FC = () => {
                 </div>
               </div>
             </div>
-          ) : selectedSource === 'qq' ? (
-            <div className="source-hub-dual-qr">
-              <div className="source-hub-dual-qr-row is-trio">
+          ) : selectedSource === 'qq' && loginStage === 'waiting' ? (
+            <div className="source-hub-dual-qr source-hub-stage-copy" key="qq-dual-qr">
+              <div className="source-hub-dual-qr-row">
                 <div className="source-hub-dual-qr-card">
                   <div className="source-hub-dual-qr-label is-qq">手机 QQ 扫码</div>
-                  <div className="source-hub-qr-frame is-trio">
+                  <div className="source-hub-qr-frame is-src-qq">
                     <div className="source-hub-qr-box">
                       {qrLoading ? (
-                        <Loader2 size={22} color="#242933" className="dock-mini-cover spinning" />
+                        <Loader2 size={26} color="#242933" className="dock-mini-cover spinning" />
                       ) : session?.qrDataUrl ? (
-                        <img
-                          src={session.qrDataUrl}
-                          alt="手机 QQ 登录二维码"
-                          style={{ width: 122, height: 122, objectFit: 'contain' }}
-                        />
+                        <>
+                          <img
+                            src={session.qrDataUrl}
+                            alt="手机 QQ 登录二维码"
+                            style={{ width: 148, height: 148, objectFit: 'contain' }}
+                          />
+                          {!expired && <span className="source-hub-qr-beam is-qq" aria-hidden="true" />}
+                        </>
                       ) : (
-                        <span style={{ color: '#475569', fontSize: 10.5, padding: 8, textAlign: 'center' }}>
+                        <span
+                          style={{
+                            color: '#475569',
+                            fontSize: 11,
+                            padding: 10,
+                            textAlign: 'center'
+                          }}
+                        >
                           QQ 二维码加载失败
                         </span>
                       )}
@@ -858,10 +984,10 @@ export const AuthModal: React.FC = () => {
                         <div className="source-hub-qr-expired">
                           <button
                             className="primary-pill-btn"
-                            style={{ padding: '5px 10px', fontSize: 11 }}
+                            style={{ padding: '6px 12px', fontSize: 11.5 }}
                             onClick={() => void initQr('qq')}
                           >
-                            <RefreshCw size={11} />
+                            <RefreshCw size={12} />
                             刷新
                           </button>
                         </div>
@@ -872,18 +998,28 @@ export const AuthModal: React.FC = () => {
 
                 <div className="source-hub-dual-qr-card">
                   <div className="source-hub-dual-qr-label is-wx">手机微信扫码</div>
-                  <div className="source-hub-qr-frame is-trio">
+                  <div className="source-hub-qr-frame is-src-wx">
                     <div className="source-hub-qr-box">
                       {qrLoading ? (
-                        <Loader2 size={22} color="#242933" className="dock-mini-cover spinning" />
+                        <Loader2 size={26} color="#242933" className="dock-mini-cover spinning" />
                       ) : wxSession?.qrDataUrl ? (
-                        <img
-                          src={wxSession.qrDataUrl}
-                          alt="手机微信登录二维码"
-                          style={{ width: 122, height: 122, objectFit: 'contain' }}
-                        />
+                        <>
+                          <img
+                            src={wxSession.qrDataUrl}
+                            alt="手机微信登录二维码"
+                            style={{ width: 148, height: 148, objectFit: 'contain' }}
+                          />
+                          {!expired && <span className="source-hub-qr-beam is-wx" aria-hidden="true" />}
+                        </>
                       ) : (
-                        <span style={{ color: '#475569', fontSize: 10.5, padding: 8, textAlign: 'center' }}>
+                        <span
+                          style={{
+                            color: '#475569',
+                            fontSize: 11,
+                            padding: 10,
+                            textAlign: 'center'
+                          }}
+                        >
                           微信二维码加载失败
                         </span>
                       )}
@@ -891,43 +1027,10 @@ export const AuthModal: React.FC = () => {
                         <div className="source-hub-qr-expired">
                           <button
                             className="primary-pill-btn"
-                            style={{ padding: '5px 10px', fontSize: 11 }}
+                            style={{ padding: '6px 12px', fontSize: 11.5 }}
                             onClick={() => void initQr('qq')}
                           >
-                            <RefreshCw size={11} />
-                            刷新
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="source-hub-dual-qr-card">
-                  <div className="source-hub-dual-qr-label is-qm">QQ音乐 App 扫码</div>
-                  <div className="source-hub-qr-frame is-trio">
-                    <div className="source-hub-qr-box">
-                      {qrLoading ? (
-                        <Loader2 size={22} color="#242933" className="dock-mini-cover spinning" />
-                      ) : qmAppSession?.qrDataUrl ? (
-                        <img
-                          src={qmAppSession.qrDataUrl}
-                          alt="QQ音乐 App 登录二维码"
-                          style={{ width: 122, height: 122, objectFit: 'contain' }}
-                        />
-                      ) : (
-                        <span style={{ color: '#475569', fontSize: 10.5, padding: 8, textAlign: 'center' }}>
-                          QQ音乐码加载失败
-                        </span>
-                      )}
-                      {expired && (
-                        <div className="source-hub-qr-expired">
-                          <button
-                            className="primary-pill-btn"
-                            style={{ padding: '5px 10px', fontSize: 11 }}
-                            onClick={() => void initQr('qq')}
-                          >
-                            <RefreshCw size={11} />
+                            <RefreshCw size={12} />
                             刷新
                           </button>
                         </div>
@@ -939,10 +1042,10 @@ export const AuthModal: React.FC = () => {
 
               <div className="source-hub-dual-qr-meta">
                 <div className="source-hub-submeta">
-                  {statusText || '支持手机 QQ / 微信 / QQ音乐 App 任一应用直接扫码登录'}
+                  {statusText || '支持手机 QQ 或微信直接扫码登录'}
                 </div>
                 <p className="source-hub-hint" style={{ marginTop: 4 }}>
-                  三个二维码同时在线，直接使用手机 QQ、微信或 QQ音乐 App 扫一扫即可登录并同步全部歌单与收藏。
+                  两个二维码同时在线，直接使用手机 QQ 或微信扫一扫即可登录并同步全部歌单与收藏。
                 </p>
                 <div className="source-hub-actions" style={{ marginTop: 12 }}>
                   <button
@@ -964,65 +1067,179 @@ export const AuthModal: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="source-hub-content">
-              <div className="source-hub-qr-frame">
-                <div className="source-hub-qr-box">
-                  {qrLoading ? (
-                    <Loader2 size={28} color="#242933" className="dock-mini-cover spinning" />
-                  ) : session?.qrDataUrl ? (
-                    <img
-                      src={session.qrDataUrl}
-                      alt="登录二维码"
-                      style={{ width: 162, height: 162, objectFit: 'contain' }}
-                    />
-                  ) : (
-                    <span
-                      style={{ color: '#475569', fontSize: 12, padding: 14, textAlign: 'center' }}
-                    >
-                      暂无法展示原生二维码
-                    </span>
-                  )}
-
-                  {expired && (
-                    <div className="source-hub-qr-expired">
-                      <button
-                        className="primary-pill-btn"
-                        style={{ padding: '7px 14px', fontSize: 12 }}
-                        onClick={() => void initQr(selectedSource as OnlineSource)}
+            <div className="source-hub-content source-hub-qr-stage" key={`qr-${selectedSource}`}>
+              <div className={`source-hub-qr-frame is-choreographed is-src-${selectedSource}`}>
+                {loginStage === 'scanned' ? (
+                  <div
+                    className={`source-hub-stage-card is-scanned is-src-${selectedSource}`}
+                    style={{ background: meta.badgeBg, color: meta.badgeColor }}
+                  >
+                    {selectedSource === 'kugou' ? (
+                      <span className="source-brand-fx-bars" aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    ) : (
+                      <>
+                        <span className="source-hub-sonar r1" aria-hidden="true" />
+                        <span className="source-hub-sonar r2" aria-hidden="true" />
+                        <span className="source-hub-sonar r3" aria-hidden="true" />
+                      </>
+                    )}
+                    <Smartphone size={36} strokeWidth={1.6} className="source-hub-stage-icon" />
+                  </div>
+                ) : loginStage === 'connecting' ? (
+                  <div
+                    className={`source-hub-stage-card is-connecting is-src-${selectedSource}`}
+                    style={{ background: meta.badgeBg, color: meta.badgeColor }}
+                  >
+                    <span className="source-hub-connect-ring" aria-hidden="true" />
+                    <User size={32} strokeWidth={1.7} className="source-hub-stage-icon" />
+                  </div>
+                ) : (
+                  <div className="source-hub-qr-box">
+                    {qrLoading ? (
+                      <Loader2 size={28} color="#242933" className="dock-mini-cover spinning" />
+                    ) : session?.qrDataUrl ? (
+                      <>
+                        <img
+                          src={session.qrDataUrl}
+                          alt="登录二维码"
+                          style={{ width: 170, height: 170, objectFit: 'contain' }}
+                        />
+                        {!expired && (
+                          <span
+                            className={`source-hub-qr-beam is-${selectedSource}`}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <span
+                        style={{ color: '#475569', fontSize: 12, padding: 14, textAlign: 'center' }}
                       >
-                        <RefreshCw size={13} />
-                        刷新二维码
-                      </button>
-                    </div>
-                  )}
-                </div>
+                        暂无法展示原生二维码
+                      </span>
+                    )}
+
+                    {expired && (
+                      <div className="source-hub-qr-expired">
+                        <button
+                          className="primary-pill-btn"
+                          style={{ padding: '7px 14px', fontSize: 12 }}
+                          onClick={() => void initQr(selectedSource as OnlineSource)}
+                        >
+                          <RefreshCw size={13} />
+                          刷新二维码
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="source-hub-info">
-                <span className="source-hub-status-chip">等待扫码认证</span>
-                <div className="source-hub-nickname">扫码登录 {meta.label}</div>
-                <div className="source-hub-submeta">{statusText}</div>
-                <p className="source-hub-hint">
-                  凭证仅通过 Windows DPAPI 加密留存本机，仅用于同步你的个人曲库与合法播放权限。
-                </p>
-
-                <div className="source-hub-actions">
-                  <button
-                    className="source-hub-btn primary"
-                    onClick={() => void initQr(selectedSource as OnlineSource)}
-                  >
-                    <RefreshCw size={13} />
-                    <span>刷新二维码</span>
-                  </button>
-                  <button
-                    className="source-hub-btn"
-                    disabled={fallbackBusy}
-                    onClick={() => void handleWebFallback()}
-                  >
-                    <ExternalLink size={13} />
-                    <span>{fallbackBusy ? '登录中...' : '全屏官网登录'}</span>
-                  </button>
+                <div key={loginStage} className="source-hub-stage-copy">
+                  <div className="source-hub-nickname is-qr-headline">
+                    {loginStage === 'scanned'
+                      ? '扫码成功！请在手机上确认。'
+                      : loginStage === 'connecting'
+                        ? '正在连接账号...'
+                        : `使用 ${meta.label} App 扫一扫`}
+                  </div>
+                  <div className="source-hub-submeta">
+                    {loginStage === 'scanned'
+                      ? '请在手机端点击「确认登录」以同步你的云端曲库'
+                      : loginStage === 'connecting'
+                        ? '正在验证登录态并准备同步歌单与专辑...'
+                        : statusText}
+                  </div>
                 </div>
+
+                {/* 3-Step Animated Auth Progress Indicator (Scan -> Confirm -> Connect) */}
+                <div className="source-hub-stepper" aria-hidden="true">
+                  <span
+                    className={`source-hub-step-dot ${
+                      loginStage === 'waiting' ? 'is-active' : 'is-done'
+                    }`}
+                    style={
+                      loginStage !== 'waiting'
+                        ? { background: meta.badgeBg, color: meta.badgeColor }
+                        : undefined
+                    }
+                  >
+                    {loginStage === 'waiting' ? (
+                      <Smartphone size={11} />
+                    ) : (
+                      <Check size={11} strokeWidth={3} />
+                    )}
+                  </span>
+                  <span
+                    className={`source-hub-step-line ${
+                      loginStage !== 'waiting' ? 'is-lit' : ''
+                    }`}
+                  />
+                  <span
+                    className={`source-hub-step-dot ${
+                      loginStage === 'scanned'
+                        ? 'is-active'
+                        : loginStage === 'connecting'
+                          ? 'is-done'
+                          : ''
+                    }`}
+                    style={
+                      loginStage === 'scanned' || loginStage === 'connecting'
+                        ? { background: meta.badgeBg, color: meta.badgeColor }
+                        : undefined
+                    }
+                  >
+                    {loginStage === 'connecting' ? (
+                      <Check size={11} strokeWidth={3} />
+                    ) : (
+                      <Smartphone size={11} />
+                    )}
+                  </span>
+                  <span
+                    className={`source-hub-step-line ${
+                      loginStage === 'connecting' ? 'is-lit' : ''
+                    }`}
+                  />
+                  <span
+                    className={`source-hub-step-dot ${
+                      loginStage === 'connecting' ? 'is-active' : ''
+                    }`}
+                    style={
+                      loginStage === 'connecting'
+                        ? { background: meta.badgeBg, color: meta.badgeColor }
+                        : undefined
+                    }
+                  >
+                    <User size={11} />
+                  </span>
+                </div>
+
+                {loginStage === 'waiting' && (
+                  <div className="source-hub-actions">
+                    <button
+                      className="source-hub-btn primary"
+                      onClick={() => void initQr(selectedSource as OnlineSource)}
+                    >
+                      <RefreshCw size={13} />
+                      <span>刷新二维码</span>
+                    </button>
+                    <button
+                      className="source-hub-btn"
+                      disabled={fallbackBusy}
+                      onClick={() => void handleWebFallback()}
+                    >
+                      <ExternalLink size={13} />
+                      <span>{fallbackBusy ? '登录中...' : '全屏官网登录'}</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}

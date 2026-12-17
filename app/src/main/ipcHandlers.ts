@@ -1,4 +1,4 @@
-import { dialog, ipcMain } from 'electron'
+import { app, dialog, ipcMain } from 'electron'
 import type {
   Album,
   AppSettings,
@@ -33,6 +33,14 @@ export function registerIpcHandlers(deps: {
 
   // Pre-warm Apple Music public web JWT in background so the very first album gets ~300ms direct amp-api hits
   warmAppleMusicToken(cache)
+
+  // ---- App Info ----
+  ipcMain.handle('app:getVersionInfo', () => ({
+    version: app.getVersion(),
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    platform: process.platform
+  }))
 
   // ---- Window Controls ----
   ipcMain.handle('window:minimize', () => {

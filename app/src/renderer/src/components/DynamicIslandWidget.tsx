@@ -128,7 +128,6 @@ export const DynamicIslandWidget: React.FC = () => {
     startClientX: number
     startClientY: number
   }>({ armed: false, dragging: false, pointerId: -1, startClientX: 0, startClientY: 0 })
-  const lastDragEndAtRef = useRef(0)
 
   // Track base timestamp for smooth 30Hz karaoke clock between 500ms snapshot syncs
   const clockBaseRef = useRef<{ time: number; perf: number }>({ time: 0, perf: performance.now() })
@@ -186,7 +185,6 @@ export const DynamicIslandWidget: React.FC = () => {
       st.dragging = false
       st.pointerId = -1
       if (wasDragging) {
-        lastDragEndAtRef.current = performance.now()
         setDragging(false)
         window.vinylAPI?.endIslandDrag()
       }
@@ -307,11 +305,17 @@ export const DynamicIslandWidget: React.FC = () => {
     }, 180)
   }
 
-  // Only start OS drag AFTER moving >= 5px (NEVER steal pointer capture on pointerdown, so Cover/Title/Artist clicks work 100%!)
+  // Only start OS drag AFTER moving >= 5px on non-interactive surfaces (never arm drag on buttons/links/progress!)
   const handlePillPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
     const target = e.target as HTMLElement
-    if (target.closest('.island-progress-track') || target.closest('.island-controls')) return
+    if (
+      target.closest(
+        'button, .island-progress-track, .island-controls, .island-cover-btn, .island-title-link, .island-artist-link'
+      )
+    ) {
+      return
+    }
     dragStateRef.current = {
       armed: true,
       dragging: false,
@@ -352,13 +356,10 @@ export const DynamicIslandWidget: React.FC = () => {
       }
     }
     if (wasDragging) {
-      lastDragEndAtRef.current = performance.now()
       setDragging(false)
       window.vinylAPI?.endIslandDrag()
     }
   }
-
-  const wasRecentDrag = () => performance.now() - lastDragEndAtRef.current < 260
 
   const computeRatio = (clientX: number): number => {
     const el = progressRef.current
@@ -642,10 +643,12 @@ export const DynamicIslandWidget: React.FC = () => {
                 <button
                   type="button"
                   className="island-cover-btn"
+                  onPointerDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation()
-                    if (wasRecentDrag()) return
                     window.vinylAPI?.sendRemoteCommand('openAlbum')
+                    setExpanded(false)
+                    window.vinylAPI?.setIslandMouseIgnore(true)
                   }}
                   aria-label="进入当前专辑选歌界面"
                 >
@@ -660,10 +663,12 @@ export const DynamicIslandWidget: React.FC = () => {
                   <button
                     type="button"
                     className="island-title-link"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation()
-                      if (wasRecentDrag()) return
                       window.vinylAPI?.sendRemoteCommand('openPlayer')
+                      setExpanded(false)
+                      window.vinylAPI?.setIslandMouseIgnore(true)
                     }}
                   >
                     {snap.track?.title ?? '未在播放'}
@@ -671,10 +676,13 @@ export const DynamicIslandWidget: React.FC = () => {
                   <button
                     type="button"
                     className="island-artist-link"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation()
-                      if (wasRecentDrag() || !snap.track) return
+                      if (!snap.track) return
                       window.vinylAPI?.sendRemoteCommand('openArtist')
+                      setExpanded(false)
+                      window.vinylAPI?.setIslandMouseIgnore(true)
                     }}
                     disabled={!snap.track}
                   >

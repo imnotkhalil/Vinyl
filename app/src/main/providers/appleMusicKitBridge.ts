@@ -1,4 +1,3 @@
-import http from 'http'
 import { join } from 'path'
 import { BrowserWindow, session } from 'electron'
 
@@ -25,8 +24,12 @@ export interface AppleMusicKitPlayResult {
   error?: string
 }
 
-const MUSICKIT_PARTITION = 'persist:vinyl-apple-musickit'
-const APPLE_ORIGIN = 'https://music.apple.com'
+// Share the exact authenticated partition created by openWebLoginWindow('apple') so all Apple ID
+// session cookies (myacinfo, itspod, media-user-token, pldfltcid) are natively present!
+const APPLE_SESSION_PARTITION = 'persist:vinyl-login-apple'
+const BRIDGE_URL = 'https://music.apple.com/__vinyl_musickit_bridge__'
+const BRIDGE_CHROME_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
 
 function buildMusicKitBridgeHtml(): string {
   return `<!doctype html>
@@ -41,10 +44,9 @@ function buildMusicKitBridgeHtml(): string {
 (function () {
   let configuredKey = '';
   let musicInstance = null;
-  let lastReportedPlaying = false;
   let lastReportedTime = 0;
   let lastReportedDuration = 0;
-  let playWatchdog = null;
+  let lastPlaybackError = '';
 
   function report(payload) {
     try {
@@ -57,7 +59,7 @@ function buildMusicKitBridgeHtml(): string {
   function waitForMusicKit(timeoutMs) {
     return new Promise((resolve, reject) => {
       if (window.MusicKit) return resolve(window.MusicKit);
-      const timer = setTimeout(() => reject(new Error('MusicKit JS 加载超时')), timeoutMs || 12000);
+      const timer = setTimeout(() => reject(new Error('MusicKit JS 加载超时')), timeoutMs || 15000);
       document.addEventListener('musickitloaded', () => {
         clearTimeout(timer);
         resolve(window.MusicKit);
@@ -68,7 +70,7 @@ function buildMusicKitBridgeHtml(): string {
           clearTimeout(timer);
           resolve(window.MusicKit);
         }
-      }, 120);
+      }, 100);
     });
   }
 
@@ -79,7 +81,6 @@ function buildMusicKitBridgeHtml(): string {
       const playing = Boolean(music.isPlaying);
       lastReportedTime = cur;
       lastReportedDuration = dur;
-      lastReportedPlaying = playing;
       report(Object.assign({ currentTime: cur, duration: dur, isPlaying: playing }, extra || {}));
     };
 
@@ -93,6 +94,7 @@ function buildMusicKitBridgeHtml(): string {
     });
     music.addEventListener('mediaPlaybackError', (err) => {
       const msg = (err && (err.message || err.errorCode || String(err))) || 'Apple Music DRM 播放错误';
+      lastPlaybackError = String(msg);
       report({
         currentTime: lastReportedTime,
         duration: lastReportedDuration,
@@ -102,27 +104,45 @@ function buildMusicKitBridgeHtml(): string {
     });
   }
 
+  async function waitForAuthorized(music, timeoutMs) {
+    if (music.isAuthorized) return true;
+    const deadline = Date.now() + (timeoutMs || 4500);
+    while (Date.now() < deadline) {
+      if (music.isAuthorized) return true;
+      await new Promise((r) => setTimeout(r, 120));
+    }
+    return Boolean(music.isAuthorized);
+  }
+
   async function ensureConfigured(devToken, userToken, storefront) {
     const key = devToken.slice(0, 24) + '|' + userToken.slice(0, 24) + '|' + (storefront || 'cn');
-    if (musicInstance && configuredKey === key) return musicInstance;
+    if (musicInstance && configuredKey === key) {
+      if (!musicInstance.isAuthorized && musicInstance.storekit) {
+        try {
+          musicInstance.storekit.userToken = userToken;
+          await waitForAuthorized(musicInstance, 3500);
+        } catch (_) {}
+      }
+      return musicInstance;
+    }
 
-    const MK = await waitForMusicKit(12000);
+    const MK = await waitForMusicKit(15000);
 
-    // Seed localStorage keys that MusicKit JS v3 checks for existing media-user-token
+    // Seed storage & cookie keys that StoreKit reads during initialization
     try {
       const prefix = devToken.split('.')[0] || 'am';
       localStorage.setItem('music.' + prefix + '.media-user-token', userToken);
       localStorage.setItem('music.media-user-token', userToken);
+      localStorage.setItem('media-user-token', userToken);
     } catch (_) {}
 
     let music;
     try {
       music = await MK.configure({
         developerToken: devToken,
-        musicUserToken: userToken,
         storefrontId: storefront || 'cn',
         bitrate: MK.PlaybackBitrate ? MK.PlaybackBitrate.HIGH : 256,
-        app: { name: 'Vinyl', build: '1.4.0' }
+        app: { name: 'Vinyl', build: '1.4.2' }
       });
     } catch (_) {
       music = MK.getInstance();
@@ -130,19 +150,15 @@ function buildMusicKitBridgeHtml(): string {
 
     if (!music) throw new Error('MusicKit 实例初始化失败');
 
-    // Inject authenticated Media-User-Token directly into StoreKit internals
+    // Inject authenticated Media-User-Token into StoreKit and wait for async runTokenValidations()
+    // so music.isAuthorized flips to true BEFORE setQueue() requests the stream manifest!
     try {
       if (music.storekit) {
         music.storekit.userToken = userToken;
-        if (typeof music.storekit.infoRefresh === 'function') {
-          await Promise.race([
-            music.storekit.infoRefresh().catch(() => {}),
-            new Promise((r) => setTimeout(r, 3500))
-          ]);
+        if (typeof music.storekit.updateUserTokenFromStorage === 'function' && !music.storekit.userToken) {
+          music.storekit.updateUserTokenFromStorage();
         }
-      }
-      if ('musicUserToken' in music) {
-        try { music.musicUserToken = userToken; } catch (_) {}
+        await waitForAuthorized(music, 4500);
       }
     } catch (_) {}
 
@@ -170,47 +186,91 @@ function buildMusicKitBridgeHtml(): string {
 
     async playTrack(params) {
       try {
-        if (playWatchdog) { clearTimeout(playWatchdog); playWatchdog = null; }
+        lastPlaybackError = '';
         const music = await ensureConfigured(params.developerToken, params.musicUserToken, params.storefront);
         if (typeof params.volume === 'number') {
           music.volume = Math.max(0, Math.min(1, params.volume));
         }
 
-        const queueSpec = params.catalogId && !String(params.catalogId).startsWith('i.')
-          ? { song: String(params.catalogId), startPlaying: true }
-          : { librarySong: String(params.libraryId || params.catalogId || ''), startPlaying: true };
-
         try {
-          await music.setQueue(queueSpec);
-        } catch (firstErr) {
-          if (params.libraryId && queueSpec.song) {
-            await music.setQueue({ librarySong: String(params.libraryId), startPlaying: true });
-          } else {
-            throw firstErr;
+          if (music.isPlaying) await music.stop();
+        } catch (_) {}
+
+        const catalogId = params.catalogId && !String(params.catalogId).startsWith('i.')
+          ? String(params.catalogId)
+          : '';
+        const libraryId = params.libraryId ? String(params.libraryId) : '';
+
+        const queueCandidates = [];
+        if (catalogId) queueCandidates.push({ song: catalogId, startPlaying: true });
+        if (libraryId && libraryId !== catalogId) {
+          queueCandidates.push(
+            libraryId.startsWith('i.')
+              ? { librarySong: libraryId, startPlaying: true }
+              : { song: libraryId, startPlaying: true }
+          );
+        }
+        if (queueCandidates.length === 0) {
+          return { ok: false, error: '缺少可播放的 Apple Music 曲目 ID' };
+        }
+
+        let queued = false;
+        let lastQueueErr = null;
+        for (const qSpec of queueCandidates) {
+          try {
+            await music.setQueue(qSpec);
+            queued = true;
+            break;
+          } catch (qErr) {
+            lastQueueErr = qErr;
           }
+        }
+        if (!queued) {
+          throw lastQueueErr || new Error('Apple Music 队列加载失败');
         }
 
         if (!music.isPlaying) {
           await music.play();
         }
 
-        // Wait up to 5.5s for DRM license acquisition & playback start
+        // Wait up to 9s for Widevine CDM license acquisition & full-length HLS playback start
         const startTs = Date.now();
-        while (Date.now() - startTs < 5500) {
+        let sawPreviewOnly = false;
+        const isFullTrack = (dur, cur) =>
+          dur > 35 || (music.isAuthorized && dur > 0 && dur < 29 && cur > 0.35);
+
+        while (Date.now() - startTs < 9000) {
           const dur = Number(music.currentPlaybackDuration || 0);
           const cur = Number(music.currentPlaybackTime || 0);
-          if (music.isPlaying && (dur > 35 || cur > 0.25)) {
+          if (music.isPlaying && isFullTrack(dur, cur)) {
             return { ok: true, duration: dur };
+          }
+          if (music.isPlaying && dur >= 29 && dur <= 35 && cur > 0.45) {
+            sawPreviewOnly = true;
+            break;
+          }
+          if (lastPlaybackError && Date.now() - startTs > 1500) {
+            break;
           }
           await new Promise((r) => setTimeout(r, 150));
         }
 
         const finalDur = Number(music.currentPlaybackDuration || 0);
-        if (music.isPlaying && finalDur > 0) {
+        if (music.isPlaying && isFullTrack(finalDur, Number(music.currentPlaybackTime || 0))) {
           return { ok: true, duration: finalDur };
         }
+
         try { await music.stop(); } catch (_) {}
-        return { ok: false, error: 'Apple Music 完整流未能起播（可能需要有效的 Apple Music 会员订阅）' };
+        if (sawPreviewOnly) {
+          return {
+            ok: false,
+            error: '当前 Apple ID 仅返回 30 秒试听片段（请确认订阅有效或重新登录 Apple Music）'
+          };
+        }
+        return {
+          ok: false,
+          error: lastPlaybackError || 'Apple Music 完整流未能起播（请确认已开通有效订阅且网络可连接 DRM 许可服务）'
+        };
       } catch (e) {
         return { ok: false, error: e && e.message ? e.message : String(e) };
       }
@@ -253,99 +313,68 @@ function buildMusicKitBridgeHtml(): string {
 }
 
 /**
- * Lazy hidden BrowserWindow host running official Apple MusicKit JS v3 on a localhost
- * Secure Context (`http://127.0.0.1:<port>/musickit`) so CastLabs Widevine CDM can decrypt
- * full-length Apple Music streams cleanly with 0 MB overhead when not using Apple Music.
+ * Lazy hidden BrowserWindow host running official Apple MusicKit JS v3 directly on the authentic
+ * `https://music.apple.com` origin inside `persist:vinyl-login-apple` (sharing the user's real
+ * Apple ID login cookies) so CastLabs Widevine CDM decrypts full-length Apple Music streams cleanly
+ * on Windows with ZERO CORS conflicts and 0 MB overhead when not using Apple Music.
  */
 export class AppleMusicKitBridge {
-  private server: http.Server | null = null
-  private port = 0
   private win: BrowserWindow | null = null
-  private hooksInstalled = false
+  private protocolInstalled = false
   private readyPromise: Promise<BrowserWindow> | null = null
 
-  private ensureServer(): Promise<number> {
-    if (this.server && this.port > 0) return Promise.resolve(this.port)
-    return new Promise((resolve, reject) => {
-      const html = buildMusicKitBridgeHtml()
-      const srv = http.createServer((req, res) => {
-        if (req.url && req.url.startsWith('/musickit')) {
-          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-          res.end(html)
-          return
-        }
-        res.writeHead(404)
-        res.end('Not Found')
-      })
-      srv.on('error', reject)
-      srv.listen(0, '127.0.0.1', () => {
-        const addr = srv.address()
-        if (addr && typeof addr === 'object') {
-          this.server = srv
-          this.port = addr.port
-          resolve(addr.port)
-        } else {
-          reject(new Error('Failed to bind local MusicKit bridge server'))
-        }
-      })
+  private ensureProtocolHandler(): void {
+    if (this.protocolInstalled) return
+    this.protocolInstalled = true
+    const ses = session.fromPartition(APPLE_SESSION_PARTITION)
+    const html = buildMusicKitBridgeHtml()
+
+    ses.protocol.handle('https', (req) => {
+      if (req.url === BRIDGE_URL) {
+        return new Response(html, {
+          status: 200,
+          headers: { 'content-type': 'text/html; charset=utf-8' }
+        })
+      }
+      return ses.fetch(req, { bypassCustomProtocolHandlers: true })
     })
   }
 
-  private installSessionHooks(port: number): void {
-    if (this.hooksInstalled) return
-    this.hooksInstalled = true
-    const ses = session.fromPartition(MUSICKIT_PARTITION)
-    const localOrigin = `http://127.0.0.1:${port}`
-
-    ses.webRequest.onBeforeSendHeaders(
-      { urls: ['https://*.apple.com/*', 'https://*.mzstatic.com/*'] },
-      (details, callback) => {
-        const headers = { ...details.requestHeaders }
-        headers['Origin'] = APPLE_ORIGIN
-        headers['Referer'] = `${APPLE_ORIGIN}/`
-        callback({ requestHeaders: headers })
-      }
-    )
-
-    ses.webRequest.onHeadersReceived(
-      { urls: ['https://*.apple.com/*', 'https://*.mzstatic.com/*'] },
-      (details, callback) => {
-        const headers = { ...(details.responseHeaders ?? {}) }
-        for (const k of Object.keys(headers)) {
-          const low = k.toLowerCase()
-          if (
-            low === 'access-control-allow-origin' ||
-            low === 'access-control-allow-credentials' ||
-            low === 'access-control-allow-headers'
-          ) {
-            delete headers[k]
-          }
-        }
-        headers['Access-Control-Allow-Origin'] = [localOrigin]
-        headers['Access-Control-Allow-Credentials'] = ['true']
-        headers['Access-Control-Allow-Headers'] = [
-          'Authorization, Media-User-Token, Music-User-Token, Content-Type, X-Apple-Music-User-Token, X-Requested-With'
-        ]
-        callback({ responseHeaders: headers })
-      }
-    )
+  private async syncUserTokenCookie(musicUserToken: string): Promise<void> {
+    if (!musicUserToken) return
+    const ses = session.fromPartition(APPLE_SESSION_PARTITION)
+    try {
+      await ses.cookies.set({
+        url: 'https://music.apple.com',
+        name: 'media-user-token',
+        value: musicUserToken,
+        domain: '.apple.com',
+        path: '/',
+        secure: true,
+        sameSite: 'no_restriction'
+      })
+    } catch {
+      // ignore if cookie already set
+    }
   }
 
-  private async ensureWindow(): Promise<BrowserWindow> {
+  private async ensureWindow(musicUserToken?: string): Promise<BrowserWindow> {
+    if (musicUserToken) {
+      await this.syncUserTokenCookie(musicUserToken)
+    }
     if (this.win && !this.win.isDestroyed()) return this.win
     if (this.readyPromise) return this.readyPromise
 
     this.readyPromise = (async () => {
-      const port = await this.ensureServer()
-      this.installSessionHooks(port)
+      this.ensureProtocolHandler()
 
       const win = new BrowserWindow({
         show: false,
-        width: 320,
+        width: 360,
         height: 240,
         skipTaskbar: true,
         webPreferences: {
-          partition: MUSICKIT_PARTITION,
+          partition: APPLE_SESSION_PARTITION,
           preload: join(__dirname, '../preload/index.js'),
           contextIsolation: true,
           nodeIntegration: false,
@@ -353,12 +382,15 @@ export class AppleMusicKitBridge {
         }
       })
 
+      win.webContents.setUserAgent(BRIDGE_CHROME_UA)
+      win.webContents.setAudioMuted(false)
+
       win.on('closed', () => {
         this.win = null
         this.readyPromise = null
       })
 
-      await win.loadURL(`http://127.0.0.1:${port}/musickit`)
+      await win.loadURL(BRIDGE_URL)
       this.win = win
       return win
     })()
@@ -373,7 +405,7 @@ export class AppleMusicKitBridge {
 
   async playTrack(params: AppleMusicKitPlayParams): Promise<AppleMusicKitPlayResult> {
     try {
-      const win = await this.ensureWindow()
+      const win = await this.ensureWindow(params.musicUserToken)
       const res = (await win.webContents.executeJavaScript(
         `window.__vinylMusicKit.playTrack(${JSON.stringify(params)})`,
         true
@@ -418,22 +450,9 @@ export class AppleMusicKitBridge {
 
   dispose(): void {
     if (this.win && !this.win.isDestroyed()) {
-      try {
-        this.win.destroy()
-      } catch {
-        // ignore
-      }
+      this.win.destroy()
+      this.win = null
     }
-    this.win = null
     this.readyPromise = null
-    if (this.server) {
-      try {
-        this.server.close()
-      } catch {
-        // ignore
-      }
-      this.server = null
-      this.port = 0
-    }
   }
 }

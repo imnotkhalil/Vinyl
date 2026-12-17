@@ -610,20 +610,20 @@ export class QQMusicProvider implements OnlineMusicProvider {
           'Content-Type': 'application/json'
         },
         body: JSON.stringify({
-          comm: { ct: 24, cv: 0, tmeAppID: 'qqmusic' },
-          req: {
+          comm: {},
+          req_0: {
             module: 'music.login.LoginServer',
             method: 'CreateQRCode',
-            param: { tmeAppID: 'qqmusic', ct: 24, cv: 0 }
+            param: { tmeAppID: 'qqmusic', ct: 11, cv: 0 }
           }
         })
       })
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const json = (await createRes.json().catch(() => null)) as any
-      const qrDataUrl = String(json?.req?.data?.qrcode ?? '')
-      const qrcodeID = String(json?.req?.data?.qrcodeID ?? '')
+      const qrDataUrl = String(json?.req_0?.data?.qrcode ?? json?.req?.data?.qrcode ?? '')
+      const qrcodeID = String(json?.req_0?.data?.qrcodeID ?? json?.req?.data?.qrcodeID ?? '')
       if (!qrDataUrl || !qrcodeID) {
-        throw new Error('QQ音乐 App 扫码二维码暂不可用，请刷新重试')
+        throw new Error('QQ音乐统一扫码二维码暂不可用，请刷新重试')
       }
       const mqtt = new QQMusicMqttQrSession(qrcodeID)
       mqtt.start()
@@ -635,7 +635,7 @@ export class QQMusicProvider implements OnlineMusicProvider {
         sessionId,
         qrDataUrl,
         expiresAt,
-        message: '支持手机 QQ / 微信 / QQ音乐 App 直接扫码登录'
+        message: '使用 QQ、微信、QQ音乐三种 App 扫一扫'
       }
     }
 

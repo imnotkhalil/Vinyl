@@ -253,10 +253,13 @@ export class QQMusicMqttQrSession {
     this.wsBuf = Buffer.alloc(0)
     this.mqttBuf = Buffer.alloc(0)
 
+    const pathname =
+      !parsed.pathname || parsed.pathname === '/' ? '/ws/handshake' : parsed.pathname
+
     const req = https.request({
       hostname: parsed.hostname,
       port: parsed.port || 443,
-      path: `${parsed.pathname}${parsed.search}` || '/ws/handshake',
+      path: `${pathname}${parsed.search}`,
       method: 'GET',
       headers: {
         Upgrade: 'websocket',
@@ -364,8 +367,9 @@ export class QQMusicMqttQrSession {
     const pktType = pkt[0] >> 4
 
     if (pktType === 2) {
-      // CONNACK
-      const rc = pkt[3]
+      // CONNACK — read reason code after variable-length remaining length header
+      const rem = readVarInt(pkt, 1)
+      const rc = rem && rem.next + 1 < pkt.length ? pkt[rem.next + 1] : pkt[3]
       if (rc === 0x9c || rc === 0x9d) {
         const ref = parseConnackServerRef(pkt)
         if (ref && this.sock) {
@@ -395,7 +399,7 @@ export class QQMusicMqttQrSession {
       if (msgType === 'scanned') {
         this.state = {
           status: 'scanned',
-          message: 'QQ音乐 App 已扫码，请在手机上点击确认登录'
+          message: '扫码成功！请在手机上点击确认登录'
         }
         return
       }
@@ -407,7 +411,20 @@ export class QQMusicMqttQrSession {
         this.close()
         return
       }
-      if (msgType === 'cookies' || pub.payloadText.includes('"cookies"')) {
+      if (msgType === 'loginFailed') {
+        this.state = {
+          status: 'error',
+          message: '登录授权失败，请刷新二维码重试'
+        }
+        this.close()
+        return
+      }
+      if (
+        msgType === 'cookies' ||
+        pub.payloadText.includes('"cookies"') ||
+        pub.payloadText.includes('"qqmusic_key"') ||
+        pub.payloadText.includes('"qm_keyst"')
+      ) {
         const extracted: Record<string, string> = {}
         try {
           // eslint-disable-next-line @typescript-eslint/no-explicit-any

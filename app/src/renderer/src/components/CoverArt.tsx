@@ -237,11 +237,14 @@ export const CoverArt: React.FC<CoverArtProps> = ({
         <img
           src={currentUrl}
           alt={alt}
+          draggable={false}
+          onDragStart={(e) => e.preventDefault()}
           style={{
             width: '100%',
             height: '100%',
             objectFit: 'cover',
-            display: 'block'
+            display: 'block',
+            userSelect: 'none'
           }}
           decoding={highRes || eager ? 'sync' : 'async'}
           loading={highRes || eager ? 'eager' : 'lazy'}
@@ -255,6 +258,7 @@ export const CoverArt: React.FC<CoverArtProps> = ({
           ref={videoRef}
           key={activeMotionUrl}
           src={activeMotionUrl}
+          draggable={false}
           autoPlay
           loop
           muted

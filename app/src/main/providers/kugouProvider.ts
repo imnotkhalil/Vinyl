@@ -134,16 +134,21 @@ function mapKugouTrack(raw: any, source: 'kugou' | 'kugou_lite' = 'kugou'): Trac
 
 const KUGOU_WEB_SIGN_SECRET = 'NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt'
 const KUGOU_ANDROID_SIGN_SECRET = 'OIlwieks28dk2k092lksi2UIkp'
-const KUGOU_ANDROID_UA = 'Android12-AndroidPhone-12029-201-0-Playlist-wifi'
+const KUGOU_ANDROID_UA = 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi'
 
 const KUGOU_LITE_SIGN_SECRET = 'LnT6xpN3khm36zse0QzvmgTZ3waWdRSA'
 const KUGOU_LITE_APPID = '3116'
 const KUGOU_LITE_CLIENTVER = '11440'
-const KUGOU_LITE_UA = 'Android12-AndroidPhone-11440-201-0-Playlist-wifi'
+const KUGOU_LITE_UA = 'Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi'
 const KUGOU_TRACKER_KEY_SALT = '57ae12eb6890223e355ccfcb74edf70d'
+const KUGOU_LITE_TRACKER_KEY_SALT = '185672dd44712f60bb1736df5a377e82'
 
 function md5Hex(input: string): string {
   return createHash('md5').update(input).digest('hex')
+}
+
+function calculateKugouMid(seed: string): string {
+  return BigInt(`0x${md5Hex(seed)}`).toString(10)
 }
 
 function signKugouParams(secret: string, params: Record<string, string>, bodyStr = ''): string {
@@ -152,6 +157,15 @@ function signKugouParams(secret: string, params: Record<string, string>, bodyStr
     .map((k) => `${k}=${params[k]}`)
     .join('')
   const signature = md5Hex(`${secret}${sorted}${bodyStr}${secret}`)
+  return new URLSearchParams({ ...params, signature }).toString()
+}
+
+function signKugouRegisterParams(params: Record<string, string>): string {
+  const sortedVals = Object.keys(params)
+    .map((k) => params[k])
+    .sort()
+    .join('')
+  const signature = md5Hex(`1014${sortedVals}1014`)
   return new URLSearchParams({ ...params, signature }).toString()
 }
 
@@ -167,12 +181,33 @@ function signKugouLiteParams(params: Record<string, string>, bodyStr = ''): stri
   return signKugouParams(KUGOU_LITE_SIGN_SECRET, params, bodyStr)
 }
 
+function buildKugouProtocolHeaders(
+  dfid: string,
+  mid: string,
+  clienttime: string,
+  router?: string,
+  cookie?: string
+): Record<string, string> {
+  return {
+    'User-Agent': KUGOU_ANDROID_UA,
+    dfid,
+    clienttime,
+    mid,
+    'kg-rc': '1',
+    'kg-thash': '5d816a0',
+    'kg-rec': '1',
+    'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
+    ...(router ? { 'x-router': router } : {}),
+    ...(cookie ? { Cookie: cookie } : {})
+  }
+}
+
 export class KugouProvider implements OnlineMusicProvider {
   readonly source: 'kugou' | 'kugou_lite'
   private readonly ctx: ProviderContext
   private activeQrSessions = new Map<
     string,
-    { qrcodeKey: string; mid: string; uuid: string; expiresAt: number }
+    { qrcodeKey: string; mid: string; dfid: string; uuid: string; expiresAt: number }
   >()
   private likedTrackIds = new Set<string>()
   private likedPlaylistId: string | null = null
@@ -200,50 +235,56 @@ export class KugouProvider implements OnlineMusicProvider {
     return this.ctx.vault.get(this.source)
   }
 
-  private getAuthTokens(): { userid: string; token: string; cookie: string; dfid: string } {
+  private getAuthTokens(): {
+    userid: string
+    token: string
+    cookie: string
+    dfid: string
+    mid: string
+  } {
     const cred = this.getCred()
     const cookie = cred?.cookie ?? ''
     const map = parseCookieHeader(cookie)
     const userid = cred?.profile?.userId || map.get('KugooID') || map.get('userid') || ''
     const token = cred?.token || map.get('t') || map.get('token') || ''
     const dfid = map.get('kg_dfid') || this.cachedDfid || '-'
-    return { userid, token, cookie, dfid }
+    const mid = map.get('kg_mid') || calculateKugouMid(`vinyl-${this.source}-${userid || 'anon'}`)
+    return { userid, token, cookie, dfid, mid }
   }
 
-  private async ensureDfid(): Promise<string> {
-    if (this.cachedDfid && this.cachedDfid !== '-') return this.cachedDfid
+  private async ensureDfid(midOverride?: string): Promise<string> {
+    const { dfid: storedDfid, mid: storedMid } = this.getAuthTokens()
+    if (!midOverride && storedDfid && storedDfid !== '-') {
+      this.cachedDfid = storedDfid
+      return storedDfid
+    }
+    if (!midOverride && this.cachedDfid && this.cachedDfid !== '-') return this.cachedDfid
     try {
-      const mid = md5Hex(`vinyl-${this.source}-device-mid`)
-      const uuid = md5Hex(`vinyl-${this.source}-device-uuid`)
-      const qs = this.isLite
-        ? signKugouLiteParams({
-            appid: KUGOU_LITE_APPID,
-            clientver: KUGOU_LITE_CLIENTVER,
-            mid,
-            platid: '4',
-            uuid
-          })
-        : signKugouWebParams({
-            appid: '1014',
-            clientver: '8131',
-            mid,
-            platid: '4',
-            srcappid: '2919',
-            uuid
-          })
+      const mid = midOverride || storedMid || calculateKugouMid(`vinyl-${this.source}-device`)
+      const qs = signKugouRegisterParams({
+        appid: '1014',
+        platid: '4',
+        clientver: '0',
+        mid,
+        uuid: '-',
+        userid: '0',
+        'p.token': ''
+      })
       const res = await fetch(`https://userservice.kugou.com/risk/v1/r_register_dev?${qs}`, {
         method: 'POST',
         headers: {
-          'User-Agent': this.isLite ? KUGOU_LITE_UA : KUGOU_UA,
-          'Content-Type': 'application/json'
+          'User-Agent': KUGOU_ANDROID_UA
         },
-        body: Buffer.from(JSON.stringify({ mid, uuid })).toString('base64')
+        body: Buffer.from(JSON.stringify({ mid, uuid: '-', appid: '1014', userid: '0' })).toString(
+          'base64'
+        )
       })
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const json = (await res.json().catch(() => null)) as any
       const dfid = String(json?.data?.dfid ?? '')
       if (dfid && dfid !== '-') {
         this.cachedDfid = dfid
+        return dfid
       }
     } catch {
       // keep '-' fallback
@@ -254,126 +295,85 @@ export class KugouProvider implements OnlineMusicProvider {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async callCloudlistGateway(
     path: string,
-    bodyPayload: Record<string, unknown>,
+    bodyPayload: Record<string, unknown> | null,
     extraQuery: Record<string, string> = {},
-    router = 'cloudlist.service.kugou.com'
+    router?: string,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    acceptJson?: (json: any) => boolean
   ): Promise<any> {
-    const { userid, token, cookie } = this.getAuthTokens()
+    const { userid, token, cookie, mid } = this.getAuthTokens()
     const dfid = await this.ensureDfid()
-    const mid = md5Hex(`vinyl-${this.source}-${userid || 'anon'}`)
-    const uuid = md5Hex(`vinyl-${this.source}-uuid-${userid || 'anon'}`)
-    const bodyStr = JSON.stringify(bodyPayload)
+    const method = bodyPayload === null ? 'GET' : 'POST'
+    const bodyStr = bodyPayload === null ? '' : JSON.stringify(bodyPayload)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const isOk = (json: any) =>
+      Boolean(json && Number(json.status) === 1 && json.data && (!acceptJson || acceptJson(json)))
 
-    // Attempt 0 (Concept Edition): appid=3116 native gateway signature
-    if (this.isLite) {
+    const attempts: Array<{
+      mode: 'lite' | 'android' | 'web'
+      appid: string
+      clientver: string
+      plat: string
+    }> = this.isLite
+      ? [
+          { mode: 'lite', appid: KUGOU_LITE_APPID, clientver: KUGOU_LITE_CLIENTVER, plat: '1' },
+          { mode: 'android', appid: '1005', clientver: '20489', plat: '1' },
+          { mode: 'web', appid: '1014', clientver: '8131', plat: '4' }
+        ]
+      : [
+          { mode: 'android', appid: '1005', clientver: '20489', plat: '1' },
+          { mode: 'lite', appid: KUGOU_LITE_APPID, clientver: KUGOU_LITE_CLIENTVER, plat: '1' },
+          { mode: 'web', appid: '1014', clientver: '8131', plat: '4' }
+        ]
+
+    for (const att of attempts) {
       try {
-        const qs = signKugouLiteParams(
-          {
-            appid: KUGOU_LITE_APPID,
-            clienttime: String(Math.floor(Date.now() / 1000)),
-            clientver: KUGOU_LITE_CLIENTVER,
-            dfid,
-            mid,
-            plat: '0',
-            token,
-            userid,
-            uuid,
-            ...extraQuery
-          },
-          bodyStr
-        )
+        const clienttime =
+          att.mode === 'web' ? String(Date.now()) : String(Math.floor(Date.now() / 1000))
+        const params: Record<string, string> = {
+          appid: att.appid,
+          clienttime,
+          clientver: att.clientver,
+          dfid,
+          mid,
+          plat: att.plat,
+          uuid: '-',
+          ...(att.mode === 'web' ? { srcappid: '2919' } : {}),
+          ...(token ? { token } : {}),
+          ...(userid ? { userid } : {}),
+          ...extraQuery
+        }
+        const qs =
+          att.mode === 'lite'
+            ? signKugouLiteParams(params, bodyStr)
+            : att.mode === 'android'
+              ? signKugouAndroidParams(params, bodyStr)
+              : signKugouWebParams(params, bodyStr)
+        const headers: Record<string, string> =
+          att.mode === 'web'
+            ? {
+                'User-Agent': KUGOU_UA,
+                Referer: 'https://www.kugou.com/',
+                ...(router ? { 'x-router': router } : {}),
+                ...(cookie ? { Cookie: cookie } : {})
+              }
+            : buildKugouProtocolHeaders(dfid, mid, clienttime, router, cookie)
+        if (method === 'POST') {
+          headers['Content-Type'] = 'application/json'
+        }
         const res = await fetch(`https://gateway.kugou.com${path}?${qs}`, {
-          method: 'POST',
-          headers: {
-            'User-Agent': KUGOU_LITE_UA,
-            'Content-Type': 'application/json',
-            'x-router': router,
-            Cookie: cookie
-          },
-          body: bodyStr
+          method,
+          headers,
+          ...(method === 'POST' ? { body: bodyStr } : {})
         })
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const json = (await res.json().catch(() => null)) as any
-        if (json && Number(json.status) === 1 && json.data) {
+        if (isOk(json)) {
           return json
         }
       } catch {
-        // fall through to standard Android / Web gateway
+        // try next gateway mode
       }
-    }
-
-    // Attempt 1: Android gateway signature (standard KuGou cloudlist v7/v4 protocol)
-    try {
-      const qs = signKugouAndroidParams(
-        {
-          appid: '1005',
-          clienttime: String(Math.floor(Date.now() / 1000)),
-          clientver: '12029',
-          dfid,
-          mid,
-          plat: '0',
-          token,
-          userid,
-          uuid,
-          ...extraQuery
-        },
-        bodyStr
-      )
-      const res = await fetch(`https://gateway.kugou.com${path}?${qs}`, {
-        method: 'POST',
-        headers: {
-          'User-Agent': KUGOU_ANDROID_UA,
-          'Content-Type': 'application/json',
-          'x-router': router,
-          Cookie: cookie
-        },
-        body: bodyStr
-      })
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const json = (await res.json().catch(() => null)) as any
-      if (json && Number(json.status) === 1 && json.data) {
-        return json
-      }
-    } catch {
-      // fall through to Web signature
-    }
-
-    // Attempt 2: Web gateway signature (appid=1014 matching web QR & cookie sessions)
-    try {
-      const qs = signKugouWebParams(
-        {
-          appid: '1014',
-          clienttime: String(Date.now()),
-          clientver: '8131',
-          dfid,
-          mid,
-          plat: '4',
-          srcappid: '2919',
-          token,
-          userid,
-          uuid,
-          ...extraQuery
-        },
-        bodyStr
-      )
-      const res = await fetch(`https://gateway.kugou.com${path}?${qs}`, {
-        method: 'POST',
-        headers: {
-          'User-Agent': KUGOU_UA,
-          'Content-Type': 'application/json',
-          'x-router': router,
-          Referer: 'https://www.kugou.com/',
-          Cookie: cookie
-        },
-        body: bodyStr
-      })
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const json = (await res.json().catch(() => null)) as any
-      if (json && Number(json.status) === 1 && json.data) {
-        return json
-      }
-    } catch {
-      // ignore
     }
     return null
   }
@@ -393,40 +393,27 @@ export class KugouProvider implements OnlineMusicProvider {
   }
 
   async startQrLogin(): Promise<QrLoginSession> {
-    const mid = md5Hex(`${Date.now()}-${Math.random()}`)
-    const uuid = md5Hex(`${mid}-vinyl-uuid`)
-    const qrAppId = this.isLite ? KUGOU_LITE_APPID : '1014'
-    const qrTxt = `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${qrAppId}&`
-    const qs = this.isLite
-      ? signKugouLiteParams({
-          appid: KUGOU_LITE_APPID,
-          clienttime: String(Math.floor(Date.now() / 1000)),
-          clientver: KUGOU_LITE_CLIENTVER,
-          dfid: '-',
-          mid,
-          plat: '4',
-          qrcode_txt: qrTxt,
-          type: '1',
-          uuid
-        })
-      : signKugouWebParams({
-          appid: '1014',
-          clienttime: String(Date.now()),
-          clientver: '8131',
-          dfid: '-',
-          mid,
-          plat: '4',
-          qrcode_txt: qrTxt,
-          srcappid: '2919',
-          type: '1',
-          uuid
-        })
+    const mid = calculateKugouMid(`${Date.now()}-${Math.random()}`)
+    const dfid = await this.ensureDfid(mid)
+    const uuid = '-'
+    const qrTargetAppId = this.isLite ? KUGOU_LITE_APPID : '1005'
+    const qrTxt = `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${qrTargetAppId}&`
+    const clienttime = String(Math.floor(Date.now() / 1000))
+    const qs = signKugouWebParams({
+      appid: '1001',
+      clienttime,
+      clientver: this.isLite ? KUGOU_LITE_CLIENTVER : '20489',
+      dfid,
+      mid,
+      plat: '4',
+      qrcode_txt: qrTxt,
+      srcappid: '2919',
+      type: '1',
+      uuid
+    })
     const url = `https://login-user.kugou.com/v2/qrcode?${qs}`
     const res = await fetch(url, {
-      headers: {
-        'User-Agent': this.isLite ? KUGOU_LITE_UA : KUGOU_UA,
-        Referer: 'https://www.kugou.com/'
-      }
+      headers: buildKugouProtocolHeaders(dfid, mid, clienttime)
     })
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const json = (await res.json()) as any
@@ -442,7 +429,7 @@ export class KugouProvider implements OnlineMusicProvider {
           margin: 2
         })
     const expiresAt = Date.now() + 180_000
-    this.activeQrSessions.set(qrcodeKey, { qrcodeKey, mid, uuid, expiresAt })
+    this.activeQrSessions.set(qrcodeKey, { qrcodeKey, mid, dfid, uuid, expiresAt })
     return {
       source: this.source,
       sessionId: qrcodeKey,
@@ -456,33 +443,20 @@ export class KugouProvider implements OnlineMusicProvider {
     const session = this.activeQrSessions.get(sessionId)
     if (!session) return { status: 'expired', message: '二维码已失效，请刷新' }
 
-    const qs = this.isLite
-      ? signKugouLiteParams({
-          appid: KUGOU_LITE_APPID,
-          clienttime: String(Math.floor(Date.now() / 1000)),
-          clientver: KUGOU_LITE_CLIENTVER,
-          dfid: '-',
-          mid: session.mid,
-          plat: '4',
-          qrcode: session.qrcodeKey,
-          uuid: session.uuid
-        })
-      : signKugouWebParams({
-          appid: '1014',
-          clienttime: String(Date.now()),
-          clientver: '8131',
-          dfid: '-',
-          mid: session.mid,
-          plat: '4',
-          qrcode: session.qrcodeKey,
-          srcappid: '2919',
-          uuid: session.uuid
-        })
+    const clienttime = String(Math.floor(Date.now() / 1000))
+    const qs = signKugouWebParams({
+      appid: this.isLite ? KUGOU_LITE_APPID : '1005',
+      clienttime,
+      clientver: this.isLite ? KUGOU_LITE_CLIENTVER : '20489',
+      dfid: session.dfid,
+      mid: session.mid,
+      plat: '4',
+      qrcode: session.qrcodeKey,
+      srcappid: '2919',
+      uuid: session.uuid
+    })
     const res = await fetch(`https://login-user.kugou.com/v2/get_userinfo_qrcode?${qs}`, {
-      headers: {
-        'User-Agent': this.isLite ? KUGOU_LITE_UA : KUGOU_UA,
-        Referer: 'https://www.kugou.com/'
-      }
+      headers: buildKugouProtocolHeaders(session.dfid, session.mid, clienttime)
     })
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const json = (await res.json()) as any
@@ -504,7 +478,7 @@ export class KugouProvider implements OnlineMusicProvider {
         nickname: String(data.nickname ?? `${this.shortBrandName}用户`),
         avatarUrl: data.pic ? String(data.pic).replace(/^http:/, 'https:') : undefined
       }
-      const cookie = `KugooID=${userid}; t=${token}`
+      const cookie = `KugooID=${userid}; t=${token}; kg_dfid=${session.dfid}; kg_mid=${session.mid}`
       this.ctx.vault.set({
         source: this.source,
         cookie,
@@ -598,19 +572,55 @@ export class KugouProvider implements OnlineMusicProvider {
     if (!userid || !token) return []
 
     try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const hasPlaylists = (j: any) => {
+        const list = j?.data?.info ?? j?.data?.list
+        return Array.isArray(list) && list.length > 0
+      }
+
       const json =
-        (await this.callCloudlistGateway('/v7/get_all_list', {
-          userid: Number(userid) || userid,
-          token,
-          total_ver: 979,
-          type: 2
-        })) ??
-        (await this.callCloudlistGateway('/v2/get_all_list', {
-          userid: Number(userid) || userid,
-          token,
-          total_ver: 0,
-          type: 2
-        }))
+        (await this.callCloudlistGateway(
+          '/v7/get_all_list',
+          {
+            userid: Number(userid) || userid,
+            token,
+            total_ver: 979,
+            type: 2,
+            page: 1,
+            pagesize: 100
+          },
+          { plat: '1', userid: String(Number(userid) || userid), token },
+          'cloudlist.service.kugou.com',
+          hasPlaylists
+        )) ??
+        (await this.callCloudlistGateway(
+          '/v7/get_all_list',
+          {
+            userid: Number(userid) || userid,
+            token,
+            total_ver: 0,
+            type: 2,
+            page: 1,
+            pagesize: 100
+          },
+          { plat: '1', userid: String(Number(userid) || userid), token },
+          'cloudlist.service.kugou.com',
+          hasPlaylists
+        )) ??
+        (await this.callCloudlistGateway(
+          '/v2/get_all_list',
+          {
+            userid: Number(userid) || userid,
+            token,
+            total_ver: 0,
+            type: 2,
+            page: 1,
+            pagesize: 100
+          },
+          { plat: '1', userid: String(Number(userid) || userid), token },
+          'cloudlist.service.kugou.com',
+          hasPlaylists
+        ))
 
       const rawList = json?.data?.info ?? json?.data?.list ?? []
       if (!Array.isArray(rawList) || rawList.length === 0) return []
@@ -753,26 +763,54 @@ export class KugouProvider implements OnlineMusicProvider {
         meta?.globalId || (playlistId.startsWith('collection_') ? playlistId : undefined)
       const listid = meta?.listid || playlistId
 
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const hasSongs = (j: any) => {
+        const list = j?.data?.songs ?? j?.data?.info
+        return Array.isArray(list) && list.length > 0
+      }
+
+      // Primary: KuGouMusicApi official GET /pubsongs/v2/get_other_list_file_nofilt
       let json = globalId
         ? await this.callCloudlistGateway(
-            '/v2/get_other_list_file',
+            '/pubsongs/v2/get_other_list_file_nofilt',
+            null,
             {
-              global_collection_id: globalId,
-              pagesize: 300,
-              page: 1,
-              area_code: 1,
-              begin_idx: 0
-            },
-            {
-              global_collection_id: globalId,
+              area_code: '1',
+              begin_idx: '0',
+              plat: '1',
+              type: '1',
+              mode: '1',
+              personal_switch: '1',
+              extend_fields: 'abtags,hot_cmt,popularization',
               pagesize: '300',
-              page: '1'
+              global_collection_id: globalId
             },
-            'pubsongs.kugou.com'
+            undefined,
+            hasSongs
           )
         : null
 
-      if (!json?.data?.songs?.length && !json?.data?.info?.length) {
+      if (!hasSongs(json) && globalId) {
+        json = await this.callCloudlistGateway(
+          '/v2/get_other_list_file',
+          {
+            global_collection_id: globalId,
+            pagesize: 300,
+            page: 1,
+            area_code: 1,
+            begin_idx: 0
+          },
+          {
+            global_collection_id: globalId,
+            pagesize: '300',
+            page: '1'
+          },
+          'pubsongs.kugou.com',
+          hasSongs
+        )
+      }
+
+      if (!hasSongs(json)) {
         json = await this.callCloudlistGateway(
           '/v4/get_list_all_file',
           {
@@ -788,7 +826,9 @@ export class KugouProvider implements OnlineMusicProvider {
             listid: String(listid),
             page: '1',
             pagesize: '300'
-          }
+          },
+          'cloudlist.service.kugou.com',
+          hasSongs
         )
       }
 
@@ -1021,16 +1061,16 @@ export class KugouProvider implements OnlineMusicProvider {
     track: Track,
     requestedQuality: AudioQuality
   ): Promise<StreamResolution | null> {
-    const { userid, token, cookie } = this.getAuthTokens()
+    const { userid, token, cookie, mid } = this.getAuthTokens()
     if (!userid || !token) return null
     try {
       const dfid = await this.ensureDfid()
       const appid = this.isLite ? KUGOU_LITE_APPID : '1005'
-      const clientver = this.isLite ? KUGOU_LITE_CLIENTVER : '12029'
-      const mid = md5Hex(`vinyl-${this.source}-${userid}`)
-      const uuid = md5Hex(`vinyl-${this.source}-uuid-${userid}`)
+      const clientver = '11430'
+      const clienttime = String(Math.floor(Date.now() / 1000))
       const lowerHash = hash.toLowerCase()
-      const key = md5Hex(`${lowerHash}${KUGOU_TRACKER_KEY_SALT}${appid}${mid}${userid}`)
+      const keySalt = this.isLite ? KUGOU_LITE_TRACKER_KEY_SALT : KUGOU_TRACKER_KEY_SALT
+      const key = md5Hex(`${lowerHash}${keySalt}${appid}${mid}${userid}`)
       const qualityMap: Record<AudioQuality, string> = {
         hires: 'high',
         lossless: 'flac',
@@ -1043,32 +1083,33 @@ export class KugouProvider implements OnlineMusicProvider {
         appid,
         area_code: '1',
         behavior: 'play',
-        clienttime: String(Math.floor(Date.now() / 1000)),
+        cdnBackup: '1',
+        clienttime,
         clientver,
         cmd: '26',
         dfid,
         hash: lowerHash,
+        IsFreePart: '0',
         key,
         mid,
         module: '',
-        mtype: '0',
-        pid: '2',
+        page_id: this.isLite ? '967177915' : '151369488',
+        pid: this.isLite ? '411' : '2',
         pidversion: '3001',
+        ppage_id: this.isLite
+          ? '356753938,823673182,967485191'
+          : '463467626,350369493,788954147',
         quality: qualityMap[candidateQuality],
+        ssa_flag: 'is_fromtrack',
         token,
         userid,
-        uuid,
-        version: clientver,
-        vipType: '6'
+        uuid: '-',
+        version: clientver
       }
       const qs = this.isLite ? signKugouLiteParams(params) : signKugouAndroidParams(params)
       const ua = this.isLite ? KUGOU_LITE_UA : KUGOU_ANDROID_UA
       const res = await fetch(`https://gateway.kugou.com/v5/url?${qs}`, {
-        headers: {
-          'User-Agent': ua,
-          'x-router': 'tracker.kugou.com',
-          ...(cookie ? { Cookie: cookie } : {})
-        }
+        headers: buildKugouProtocolHeaders(dfid, mid, clienttime, 'trackercdn.kugou.com', cookie)
       })
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const json = (await res.json().catch(() => null)) as any

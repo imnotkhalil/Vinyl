@@ -70,7 +70,9 @@ const BACKDROP_OPTIONS: Array<{ id: BackdropStyle; label: string }> = [
   { id: 'louver', label: '长虹光栅' },
   { id: 'vinyl_rings', label: '引力唱片轨' },
   { id: 'ink_gold', label: '鎏金等高线' },
-  { id: 'star_trails', label: '极夜星轨' }
+  { id: 'caustics', label: '深海焦散' },
+  { id: 'aurora_veil', label: '极光丝幕' },
+  { id: 'eclipse_halo', label: '日蚀曜环' }
 ]
 
 const VINYL_MODE_OPTIONS: Array<{ id: ClockScreensaverVinylMode; label: string }> = [

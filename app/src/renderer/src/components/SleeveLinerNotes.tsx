@@ -1,8 +1,82 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Loader2, Play, Star } from 'lucide-react'
 import type { Album, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
+
+const MARQUEE_GAP_PX = 34
+
+const LinerMarqueeText: React.FC<{
+  text: string
+  className?: string
+  active: boolean
+}> = ({ text, className, active }) => {
+  const viewportRef = useRef<HTMLSpanElement | null>(null)
+  const measureRef = useRef<HTMLSpanElement | null>(null)
+  const [overflow, setOverflow] = useState<{ scroll: boolean; shift: number; dur: number }>({
+    scroll: false,
+    shift: 0,
+    dur: 10
+  })
+
+  useLayoutEffect(() => {
+    const vp = viewportRef.current
+    const ms = measureRef.current
+    if (!vp || !ms) return
+
+    const update = () => {
+      const cw = vp.clientWidth
+      const sw = ms.scrollWidth
+      if (active && cw > 0 && sw > cw + 2) {
+        const shift = Math.ceil(sw + MARQUEE_GAP_PX)
+        // Smooth, readable speed (~28px/s) plus initial gentle rest
+        const dur = Math.max(6.5, Math.min(24, shift / 28 + 1.8))
+        setOverflow((prev) =>
+          prev.scroll && Math.abs(prev.shift - shift) < 2
+            ? prev
+            : { scroll: true, shift, dur }
+        )
+      } else {
+        setOverflow((prev) => (prev.scroll ? { scroll: false, shift: 0, dur: 10 } : prev))
+      }
+    }
+
+    update()
+    const ro = new ResizeObserver(update)
+    ro.observe(vp)
+    ro.observe(ms)
+    return () => ro.disconnect()
+  }, [text, active])
+
+  return (
+    <span
+      ref={viewportRef}
+      className={`liner-marquee-viewport ${overflow.scroll ? 'is-scrolling' : ''} ${className ?? ''}`}
+      style={
+        overflow.scroll
+          ? ({
+              '--liner-marquee-shift': `${overflow.shift}px`,
+              '--liner-marquee-dur': `${overflow.dur.toFixed(2)}s`
+            } as React.CSSProperties)
+          : undefined
+      }
+    >
+      <span className="liner-marquee-track">
+        <span ref={measureRef} className="liner-marquee-text">
+          {text}
+        </span>
+        {overflow.scroll && (
+          <>
+            <span className="liner-marquee-gap" aria-hidden="true" />
+            <span className="liner-marquee-text" aria-hidden="true">
+              {text}
+            </span>
+          </>
+        )}
+      </span>
+    </span>
+  )
+}
 
 interface SleeveLinerNotesProps {
   active: boolean
@@ -120,7 +194,10 @@ export const SleeveLinerNotes: React.FC<SleeveLinerNotesProps> = ({
       <div className="liner-head">
         <div className="liner-title-line">
           <div className="liner-album-title" title={albumDetail?.title ?? currentTrack?.albumTitle}>
-            {albumDetail?.title ?? currentTrack?.albumTitle ?? '未知专辑'}
+            <LinerMarqueeText
+              text={albumDetail?.title ?? currentTrack?.albumTitle ?? '未知专辑'}
+              active={active}
+            />
           </div>
         </div>
         <div className="liner-album-artist">
@@ -175,7 +252,7 @@ export const SleeveLinerNotes: React.FC<SleeveLinerNotesProps> = ({
                   )}
                 </span>
                 <span className="liner-track-main">
-                  <span className="liner-track-name">{t.title}</span>
+                  <LinerMarqueeText text={t.title} className="liner-track-name" active={active} />
                 </span>
                 <span className="liner-track-dur">
                   {isCurrent ? (

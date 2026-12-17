@@ -20,6 +20,7 @@ import { CoverArt } from './CoverArt'
 
 interface FloatingDockProps {
   onHoverChange?: (hovering: boolean) => void
+  cinemaHidden?: boolean
 }
 
 /** Auto-scrolling marquee for overflowing title / artist+album lines; centers cleanly when text fits */
@@ -80,7 +81,10 @@ const MorphMarqueeText: React.FC<{
   )
 }
 
-export const FloatingDock: React.FC<FloatingDockProps> = ({ onHoverChange }) => {
+export const FloatingDock: React.FC<FloatingDockProps> = ({
+  onHoverChange,
+  cinemaHidden = false
+}) => {
   const activeView = useAppStore((s) => s.activeView)
   const currentTrack = useAppStore((s) => s.currentTrack)
   const isPlaying = useAppStore((s) => s.isPlaying)
@@ -209,7 +213,9 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({ onHoverChange }) => 
 
     return (
       <div
-        className={`player-morph-dock-wrap ${isExpanded ? 'expanded' : ''}`}
+        className={`player-morph-dock-wrap ${isExpanded ? 'expanded' : ''} ${
+          cinemaHidden ? 'is-cinema-hidden' : ''
+        }`}
         onMouseEnter={handlePlayerDockEnter}
         onMouseLeave={handlePlayerDockLeave}
       >

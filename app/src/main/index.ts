@@ -41,6 +41,8 @@ if (process.platform === 'win32') {
 // (Do NOT cap force-gpu-mem-available-mb so D3D11 3D CoverFlow & backdrop-filter tiles never evict mid-frame!)
 app.commandLine.appendSwitch('renderer-process-limit', '3')
 app.commandLine.appendSwitch('js-flags', '--max-semi-space-size=8')
+// Allow hidden Apple MusicKit JS v3 Widevine bridge window to start <audio> playback without transient gesture expiry
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 
 const gotLock = app.requestSingleInstanceLock()
 if (!gotLock) {

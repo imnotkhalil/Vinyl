@@ -70,8 +70,12 @@ const BACKDROP_STYLE_OPTIONS: Array<{ id: BackdropStyle; label: string }> = [
   { id: 'louver', label: '长虹光栅' },
   { id: 'vinyl_rings', label: '引力唱片轨' },
   { id: 'ink_gold', label: '鎏金等高线' },
-  { id: 'star_trails', label: '极夜星轨' }
+  { id: 'caustics', label: '深海焦散' },
+  { id: 'aurora_veil', label: '极光丝幕' },
+  { id: 'eclipse_halo', label: '日蚀曜环' }
 ]
+
+const VALID_BACKDROP_STYLES = new Set<BackdropStyle>(BACKDROP_STYLE_OPTIONS.map((b) => b.id))
 
 const DECK_STYLE_OPTIONS: Array<{ id: TurntableDeckStyle; label: string }> = [
   { id: 'none', label: '极简悬浮' },
@@ -94,12 +98,48 @@ const SLEEP_MINUTE_PRESETS = [15, 30, 45, 60]
 
 interface VinylPlayerProps {
   onZenChange: (zenHidden: boolean) => void
+  onCinemaBarsHiddenChange?: (hidden: boolean) => void
   dockHovering?: boolean
 }
 
 type RightPopoverMode = 'appearance' | 'audio' | null
 type AudioConsoleTab = 'sound' | 'eq' | 'sleep'
 const AUDIO_TAB_ORDER: AudioConsoleTab[] = ['sound', 'eq', 'sleep']
+
+/** Animates container height smoothly whenever tabbed console content expands or shrinks */
+const SmoothHeightBox: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const innerRef = useRef<HTMLDivElement | null>(null)
+  const [height, setHeight] = useState<number | undefined>(undefined)
+  const [ready, setReady] = useState(false)
+
+  useLayoutEffect(() => {
+    const inner = innerRef.current
+    if (!inner) return
+    const measure = () => {
+      const h = Math.ceil(inner.offsetHeight)
+      if (h > 0) setHeight(h)
+    }
+    measure()
+    const rafId = window.requestAnimationFrame(() => setReady(true))
+    const ro = new ResizeObserver(measure)
+    ro.observe(inner)
+    return () => {
+      window.cancelAnimationFrame(rafId)
+      ro.disconnect()
+    }
+  }, [])
+
+  return (
+    <div
+      className={`console-smooth-height ${ready ? 'is-ready' : ''}`}
+      style={height !== undefined ? { height } : undefined}
+    >
+      <div ref={innerRef} className="console-smooth-height-inner">
+        {children}
+      </div>
+    </div>
+  )
+}
 
 function useAnimatedPresence(open: boolean, exitMs = 240): { mounted: boolean; closing: boolean } {
   const [mounted, setMounted] = useState(open)
@@ -125,6 +165,7 @@ function useAnimatedPresence(open: boolean, exitMs = 240): { mounted: boolean; c
 
 export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   onZenChange,
+  onCinemaBarsHiddenChange,
   dockHovering = false
 }) => {
   const currentTrack = useAppStore((s) => s.currentTrack)
@@ -177,8 +218,10 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const openArtist = useAppStore((s) => s.openArtist)
 
   const [zenHidden, setZenHidden] = useState(false)
+  const [cinemaBarsHidden, setCinemaBarsHidden] = useState(false)
   const [rightPopover, setRightPopover] = useState<RightPopoverMode>(null)
   const [appearanceTab, setAppearanceTab] = useState<AppearanceTab>('hardware')
+  const [appearanceTabDir, setAppearanceTabDir] = useState<1 | -1>(1)
   const [clockScreensaverOpen, setClockScreensaverOpen] = useState(false)
   const [audioTab, setAudioTab] = useState<AudioConsoleTab>('sound')
   const [audioTabDir, setAudioTabDir] = useState<1 | -1>(1)
@@ -187,6 +230,14 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const outputPresence = useAnimatedPresence(outputOpen, 240)
   const appearancePresence = useAnimatedPresence(rightPopover === 'appearance', 240)
   const audioPresence = useAnimatedPresence(rightPopover === 'audio', 240)
+
+  const switchAppearanceTab = (next: AppearanceTab) => {
+    if (next === appearanceTab) return
+    const prevIdx = APPEARANCE_TAB_ORDER.indexOf(appearanceTab)
+    const nextIdx = APPEARANCE_TAB_ORDER.indexOf(next)
+    setAppearanceTabDir(nextIdx >= prevIdx ? 1 : -1)
+    setAppearanceTab(next)
+  }
 
   const switchAudioTab = (next: AudioConsoleTab) => {
     if (next === audioTab) return
@@ -216,6 +267,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const coverSwapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const coverFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const zenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const cinemaTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const lastMousePosRef = useRef<{ x: number; y: number }>({ x: -1, y: -1 })
   const sleeveSceneRef = useRef<HTMLDivElement | null>(null)
 
@@ -224,7 +276,10 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const deckStyle: TurntableDeckStyle = settings.deckStyle ?? 'none'
   const hardwareMode: PlayerHardwareMode = settings.playerHardwareMode ?? 'vinyl'
   const sleeveParallaxEnabled = settings.sleeveParallaxEnabled !== false
-  const backdropStyle: BackdropStyle = settings.backdropStyle ?? 'liquid'
+  const rawBackdropStyle = settings.backdropStyle ?? 'liquid'
+  const backdropStyle: BackdropStyle = VALID_BACKDROP_STYLES.has(rawBackdropStyle)
+    ? rawBackdropStyle
+    : 'eclipse_halo'
   const clockStyle: ClockScreensaverStyle = settings.clockScreensaverStyle ?? 'frosted'
   const clockScale = Math.max(60, Math.min(160, Math.round(settings.clockScreensaverScale ?? 100)))
   const clockFontScale = Math.max(
@@ -421,8 +476,79 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   }, [anyPopoverOpen, settings.zenAutoFadeSec])
 
   useEffect(() => {
-    return () => onZenChange(false)
-  }, [onZenChange])
+    return () => {
+      onZenChange(false)
+      onCinemaBarsHiddenChange?.(false)
+    }
+  }, [onZenChange, onCinemaBarsHiddenChange])
+
+  // Optional 1-5s idle auto-hide for Widescreen Cinema top track chip & bottom player dock
+  useEffect(() => {
+    const enabled =
+      hardwareMode === 'cinema' &&
+      Boolean(settings.cinemaBarsAutoHide) &&
+      !showLyrics &&
+      !anyPopoverOpen &&
+      !dockHovering &&
+      !clockScreensaverOpen
+
+    if (cinemaTimerRef.current) {
+      clearTimeout(cinemaTimerRef.current)
+      cinemaTimerRef.current = null
+    }
+
+    if (!enabled) {
+      setCinemaBarsHidden(false)
+      onCinemaBarsHiddenChange?.(false)
+      return
+    }
+
+    const delayMs =
+      Math.max(1, Math.min(5, Math.round(settings.cinemaBarsHideSec ?? 3))) * 1000
+    let lastX = -1
+    let lastY = -1
+
+    const scheduleHide = () => {
+      setCinemaBarsHidden(false)
+      onCinemaBarsHiddenChange?.(false)
+      if (cinemaTimerRef.current) clearTimeout(cinemaTimerRef.current)
+      cinemaTimerRef.current = setTimeout(() => {
+        setCinemaBarsHidden(true)
+        onCinemaBarsHiddenChange?.(true)
+      }, delayMs)
+    }
+
+    const onMove = (e: MouseEvent) => {
+      if (lastX >= 0 && Math.hypot(e.clientX - lastX, e.clientY - lastY) < 2) return
+      lastX = e.clientX
+      lastY = e.clientY
+      scheduleHide()
+    }
+    const onWake = () => scheduleHide()
+
+    scheduleHide()
+    window.addEventListener('mousemove', onMove, { passive: true })
+    window.addEventListener('mousedown', onWake, { passive: true })
+    window.addEventListener('keydown', onWake, { passive: true })
+    return () => {
+      window.removeEventListener('mousemove', onMove)
+      window.removeEventListener('mousedown', onWake)
+      window.removeEventListener('keydown', onWake)
+      if (cinemaTimerRef.current) {
+        clearTimeout(cinemaTimerRef.current)
+        cinemaTimerRef.current = null
+      }
+    }
+  }, [
+    hardwareMode,
+    settings.cinemaBarsAutoHide,
+    settings.cinemaBarsHideSec,
+    showLyrics,
+    anyPopoverOpen,
+    dockHovering,
+    clockScreensaverOpen,
+    onCinemaBarsHiddenChange
+  ])
 
   const hudClass = zenHidden ? 'zen-hidden' : ''
 
@@ -616,6 +742,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
           showTranslation={settings.showLyricTranslation}
           palette={palette}
           showLinerNotes={showLyrics}
+          barsHidden={cinemaBarsHidden}
           onToggleLinerNotes={toggleLyrics}
           onSeek={seekTo}
         />
@@ -755,7 +882,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                   role="tab"
                   aria-selected={appearanceTab === 'hardware'}
                   className={`console-tab-btn ${appearanceTab === 'hardware' ? 'active' : ''}`}
-                  onClick={() => setAppearanceTab('hardware')}
+                  onClick={() => switchAppearanceTab('hardware')}
                 >
                   形态
                 </button>
@@ -764,7 +891,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                   role="tab"
                   aria-selected={appearanceTab === 'craft'}
                   className={`console-tab-btn ${appearanceTab === 'craft' ? 'active' : ''}`}
-                  onClick={() => setAppearanceTab('craft')}
+                  onClick={() => switchAppearanceTab('craft')}
                 >
                   工艺
                 </button>
@@ -773,12 +900,17 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                   role="tab"
                   aria-selected={appearanceTab === 'atmosphere'}
                   className={`console-tab-btn ${appearanceTab === 'atmosphere' ? 'active' : ''}`}
-                  onClick={() => setAppearanceTab('atmosphere')}
+                  onClick={() => switchAppearanceTab('atmosphere')}
                 >
                   光影
                 </button>
               </div>
 
+              <SmoothHeightBox>
+                <div
+                  key={appearanceTab}
+                  className={`console-tab-panel ${appearanceTabDir > 0 ? 'from-right' : 'from-left'}`}
+                >
               {appearanceTab === 'hardware' && (
                 <>
                   <div className="player-pop-section">
@@ -821,6 +953,86 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                       </div>
                     </div>
                   )}
+
+                  {hardwareMode === 'cinema' &&
+                    (() => {
+                      const cinemaAutoHide = Boolean(settings.cinemaBarsAutoHide)
+                      const hideSec = Math.max(
+                        1,
+                        Math.min(5, Math.round(settings.cinemaBarsHideSec ?? 3))
+                      )
+                      return (
+                        <div className="player-pop-section">
+                          <div className="player-pop-label">
+                            <Clock size={13} />
+                            <span>上下组件自动隐藏</span>
+                            <span className="player-pop-badge">
+                              {cinemaAutoHide ? `${hideSec} 秒` : '已关闭'}
+                            </span>
+                          </div>
+                          <div className="player-pop-sfx-box">
+                            <label className="player-pop-sfx-row">
+                              <span>自动隐藏顶部胶囊与底部播放条</span>
+                              <input
+                                type="checkbox"
+                                checked={cinemaAutoHide}
+                                onChange={(e) =>
+                                  void updateSettings({ cinemaBarsAutoHide: e.target.checked })
+                                }
+                              />
+                            </label>
+                            <div
+                              className="player-pop-cinema-delay"
+                              style={{
+                                opacity: cinemaAutoHide ? 1 : 0.42,
+                                transition: 'opacity 0.18s ease'
+                              }}
+                            >
+                              <input
+                                type="range"
+                                min={1}
+                                max={5}
+                                step={1}
+                                disabled={!cinemaAutoHide}
+                                value={hideSec}
+                                onChange={(e) =>
+                                  previewSettings({ cinemaBarsHideSec: Number(e.target.value) })
+                                }
+                                onPointerUp={(e) =>
+                                  void updateSettings({
+                                    cinemaBarsHideSec: Number((e.target as HTMLInputElement).value)
+                                  })
+                                }
+                                onKeyUp={(e) =>
+                                  void updateSettings({
+                                    cinemaBarsHideSec: Number((e.target as HTMLInputElement).value)
+                                  })
+                                }
+                                className="btn-mat-range is-aligned-5"
+                                aria-label="宽银幕影院上下组件自动隐藏时间（秒）"
+                              />
+                              <div className="player-pop-chips cols-5">
+                                {[1, 2, 3, 4, 5].map((sec) => (
+                                  <button
+                                    key={sec}
+                                    type="button"
+                                    disabled={!cinemaAutoHide}
+                                    className={`player-pop-chip is-compact ${
+                                      cinemaAutoHide && hideSec === sec ? 'active' : ''
+                                    }`}
+                                    onClick={() =>
+                                      void updateSettings({ cinemaBarsHideSec: sec })
+                                    }
+                                  >
+                                    {sec}s
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })()}
                 </>
               )}
 
@@ -911,6 +1123,8 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                   </div>
                 </>
               )}
+                </div>
+              </SmoothHeightBox>
             </div>
           </div>
         )}
@@ -1032,6 +1246,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                 </button>
               </div>
 
+              <SmoothHeightBox>
               <div
                 key={audioTab}
                 className={`console-tab-panel ${audioTabDir > 0 ? 'from-right' : 'from-left'}`}
@@ -1341,6 +1556,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                 </div>
               )}
               </div>
+              </SmoothHeightBox>
             </div>
           </div>
         )}

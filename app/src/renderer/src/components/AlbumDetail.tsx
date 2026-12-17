@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from 'react'
-import { Dices, Heart, Loader2, Play, Shuffle } from 'lucide-react'
+import { Dices, Heart, ListPlus, ListStart, Loader2, Play, Shuffle } from 'lucide-react'
 import type { BackdropStyle, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDurationPrime } from '../utils/formatTime'
@@ -27,6 +27,8 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const detailAutoOpenPlayer = useAppStore((s) => s.settings.detailPlayAutoOpenPlayer !== false)
 
   const playTrackList = useAppStore((s) => s.playTrackList)
+  const playTrackNext = useAppStore((s) => s.playTrackNext)
+  const addTrackToQueue = useAppStore((s) => s.addTrackToQueue)
   const startCrossAlbumHop = useAppStore((s) => s.startCrossAlbumHop)
   const crossAlbumHop = useAppStore((s) => s.crossAlbumHop)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
@@ -352,24 +354,52 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      className={`detail-track-heart ${track.liked ? 'is-liked' : ''}`}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        void toggleLikeTrack(track)
-                      }}
-                      title={
-                        track.liked
-                          ? '已收藏到账号「我喜欢」（点击取消收藏）'
-                          : '喜欢并同步收藏到我的音乐账号'
-                      }
-                      style={{
-                        color: track.liked ? '#f43f5e' : subTextColor
-                      }}
-                    >
-                      <Heart size={14} fill={track.liked ? 'currentColor' : 'none'} />
-                    </button>
+                    <div className="detail-track-actions">
+                      <button
+                        type="button"
+                        className="detail-track-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          playTrackNext(track)
+                        }}
+                        title="下一首播放"
+                        aria-label={`下一首播放 ${track.title}`}
+                        style={{ color: subTextColor }}
+                      >
+                        <ListStart size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="detail-track-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          addTrackToQueue(track)
+                        }}
+                        title="添加到播放队列"
+                        aria-label={`将 ${track.title} 添加到播放队列`}
+                        style={{ color: subTextColor }}
+                      >
+                        <ListPlus size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`detail-track-heart ${track.liked ? 'is-liked' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          void toggleLikeTrack(track)
+                        }}
+                        title={
+                          track.liked
+                            ? '已收藏到账号「我喜欢」（点击取消收藏）'
+                            : '喜欢并同步收藏到我的音乐账号'
+                        }
+                        style={{
+                          color: track.liked ? '#f43f5e' : subTextColor
+                        }}
+                      >
+                        <Heart size={14} fill={track.liked ? 'currentColor' : 'none'} />
+                      </button>
+                    </div>
 
                     <span
                       style={{

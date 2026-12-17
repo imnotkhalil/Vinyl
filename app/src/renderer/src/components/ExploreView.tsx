@@ -1,11 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Compass,
   Heart,
   Loader2,
   Pause,
   Play,
-  Plus,
   RefreshCw,
   Shuffle
 } from 'lucide-react'
@@ -41,18 +40,84 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
   const togglePlayPause = useAppStore((s) => s.togglePlayPause)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
   const openArtist = useAppStore((s) => s.openArtist)
+  const openAlbum = useAppStore((s) => s.openAlbum)
 
   const [expandDaily30, setExpandDaily30] = useState(false)
+  const [guessExhausted, setGuessExhausted] = useState(false)
 
   const feed = space.exploreFeed
   const loading = space.exploreLoading
   const lastPaletteCoverRef = useRef<string | null>(null)
+  const guessScrollRef = useRef<HTMLDivElement | null>(null)
+  const guessSentinelRef = useRef<HTMLDivElement | null>(null)
+  const lastAutoLoadTsRef = useRef<number>(0)
+  const autoLoadingRef = useRef<boolean>(false)
+  const pretoppedFeedKeyRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    setGuessExhausted(false)
+    pretoppedFeedKeyRef.current = null
+  }, [activeSource, feed?.generatedAt])
+
+  const triggerAutoLoadGuess = useCallback(async () => {
+    if (autoLoadingRef.current || guessMoreLoading || guessExhausted) return
+    if (!feed || feed.guessYouLike.length >= 120) return
+    const now = Date.now()
+    if (now - lastAutoLoadTsRef.current < 1200) return
+    lastAutoLoadTsRef.current = now
+    autoLoadingRef.current = true
+    try {
+      const added = await loadMoreGuessYouLike(guessRadioMode)
+      if (!added || added.length === 0) {
+        setGuessExhausted(true)
+      }
+    } finally {
+      autoLoadingRef.current = false
+    }
+  }, [feed, guessExhausted, guessMoreLoading, guessRadioMode, loadMoreGuessYouLike])
 
   useEffect(() => {
     if (isActive && !feed && !loading) {
       void loadExploreFeed(activeSource, false)
     }
   }, [isActive, activeSource, feed, loading, loadExploreFeed])
+
+  // Auto top-up one batch on entry if initial guess list is short, so user never has to click manually
+  useEffect(() => {
+    if (!isActive || !feed || loading || guessMoreLoading || guessExhausted) return
+    const key = `${activeSource}::${feed.generatedAt}`
+    if (pretoppedFeedKeyRef.current === key) return
+    if (feed.guessYouLike.length > 0 && feed.guessYouLike.length < 18) {
+      pretoppedFeedKeyRef.current = key
+      void triggerAutoLoadGuess()
+    }
+  }, [
+    isActive,
+    activeSource,
+    feed,
+    loading,
+    guessMoreLoading,
+    guessExhausted,
+    triggerAutoLoadGuess
+  ])
+
+  // Infinite scroll auto-loader inside the Guess You Like list
+  useEffect(() => {
+    if (!isActive || !feed || guessExhausted) return
+    const root = guessScrollRef.current
+    const sentinel = guessSentinelRef.current
+    if (!root || !sentinel || typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          void triggerAutoLoadGuess()
+        }
+      },
+      { root, rootMargin: '0px 0px 140px 0px', threshold: 0.01 }
+    )
+    observer.observe(sentinel)
+    return () => observer.disconnect()
+  }, [isActive, feed, feed?.guessYouLike.length, guessExhausted, triggerAutoLoadGuess])
 
   useEffect(() => {
     if (!feed || !onPaletteChange) return
@@ -145,7 +210,29 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
   ) => {
     const isCurrent = currentTrack?.id === t.id && currentTrack?.source === t.source
     const isRowPlaying = isCurrent && isPlaying
-    const primaryArtist = t.artist.split(/\s*(?:\/|&|,|、)\s*/)[0] || t.artist
+    const singerEntries: Array<{ name: string; mid?: string }> = []
+    const singerMap = new Map<string, string>()
+    for (const pair of (t.extra?.singerMids ?? '').split('|')) {
+      const sep = pair.lastIndexOf(':')
+      if (sep > 0) {
+        const name = pair.slice(0, sep).trim()
+        const mid = pair.slice(sep + 1).trim()
+        if (name) {
+          singerMap.set(name.toLowerCase(), mid)
+          singerEntries.push({ name, mid: mid || undefined })
+        }
+      }
+    }
+    const artists: Array<{ name: string; mid?: string }> =
+      singerEntries.length > 1
+        ? singerEntries
+        : (t.artist || '')
+            .split(/\s*(?:\/|、|，|,\s+)\s*/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .map((name) => ({ name, mid: singerMap.get(name.toLowerCase()) }))
+    const displayArtists =
+      artists.length > 0 ? artists : [{ name: t.artist || '未知歌手', mid: undefined }]
 
     return (
       <div
@@ -179,19 +266,56 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
         <div className="explore-track-meta">
           <div className="explore-track-title">{t.title}</div>
           <div className="explore-track-sub">
-            <button
-              type="button"
-              className="explore-artist-link"
-              onClick={(e) => {
-                e.stopPropagation()
-                void openArtist(t.source, primaryArtist)
-              }}
-              title={`查看歌手 ${primaryArtist}`}
-            >
-              {t.artist}
-            </button>
+            {displayArtists.map((art, aIdx) => (
+              <React.Fragment key={`${art.name}-${aIdx}`}>
+                <button
+                  type="button"
+                  className="explore-artist-link"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void openArtist(t.source, art.name, art.mid)
+                  }}
+                  title={`查看歌手 ${art.name}`}
+                >
+                  {art.name}
+                </button>
+                {aIdx < displayArtists.length - 1 && (
+                  <span className="explore-artist-sep"> / </span>
+                )}
+              </React.Fragment>
+            ))}
             {t.albumTitle && t.albumTitle !== '未知专辑' && (
-              <span className="explore-track-album"> · {t.albumTitle}</span>
+              <>
+                <span className="explore-track-album"> · </span>
+                <button
+                  type="button"
+                  className="explore-artist-link explore-track-album"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    const sp = useAppStore.getState().spaces[t.source]
+                    const existing = [
+                      ...(sp?.shelf?.visibleAlbums ?? []),
+                      ...(sp?.shelf?.hiddenAlbums ?? [])
+                    ].find((a) => a.id === t.albumId)
+                    void openAlbum(
+                      existing ?? {
+                        id: t.albumId,
+                        source: t.source,
+                        title: t.albumTitle,
+                        artist: t.artist,
+                        coverUrl: t.coverUrl,
+                        year: t.year,
+                        trackCount: 0,
+                        totalPlayCount: 0,
+                        collectedTrackCount: 0
+                      }
+                    )
+                  }}
+                  title={`查看专辑《${t.albumTitle}》`}
+                >
+                  {t.albumTitle}
+                </button>
+              </>
             )}
           </div>
         </div>
@@ -265,30 +389,37 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
               </div>
             )}
 
-            <div className="explore-track-list explore-guess-scroll">
+            <div
+              ref={guessScrollRef}
+              className="explore-track-list explore-guess-scroll"
+              onScroll={(e) => {
+                const el = e.currentTarget
+                if (el.scrollHeight - el.scrollTop - el.clientHeight < 120) {
+                  void triggerAutoLoadGuess()
+                }
+              }}
+            >
               {feed.guessYouLike.map((t, i) =>
                 renderTrackRow(t, i, feed.guessYouLike, { isGuessRadio: true })
               )}
+              <div ref={guessSentinelRef} style={{ height: 1, flexShrink: 0 }} aria-hidden="true" />
             </div>
 
-            <button
-              type="button"
+            <div
               className="explore-expand-btn"
-              disabled={guessMoreLoading}
-              onClick={() => void loadMoreGuessYouLike(guessRadioMode)}
+              style={{ cursor: 'default', opacity: 0.72 }}
             >
               {guessMoreLoading ? (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                   <Loader2 size={13} className="dock-mini-cover spinning" />
-                  正在从账号获取下一批猜你喜欢...
+                  正在自动为你添加新推荐...
                 </span>
               ) : (
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Plus size={13} />
-                  继续推荐更多歌曲（已加载 {feed.guessYouLike.length} 首）
+                  已加载 {feed.guessYouLike.length} 首 · 聆听几首歌曲后将自动补充新歌
                 </span>
               )}
-            </button>
+            </div>
           </div>
 
           {/* Card 2: Official Daily 30 Songs */}

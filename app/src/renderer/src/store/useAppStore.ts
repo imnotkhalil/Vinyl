@@ -141,6 +141,7 @@ interface AppState {
   activeView: ActiveView
   previousView: ActiveView
   viewStack: ActiveView[]
+  instantUpperReveal: boolean
   spaces: Record<MusicSource, SourceSpaceState>
   authStatuses: Record<OnlineSource, AuthStatus>
   localFolders: LocalFolderInfo[]
@@ -269,6 +270,8 @@ interface AppState {
     transitionOpts?: { crossfadeSec?: number; suppressNeedleSfx?: boolean }
   ) => Promise<void>
   playInsertedTrack: (track: Track) => Promise<void>
+  playTrackNext: (track: Track) => void
+  addTrackToQueue: (track: Track) => void
   startCrossAlbumHop: (album: Album, tracks?: Track[], openPlayer?: boolean) => Promise<void>
   playNextRandomAlbumTrack: (openPlayer?: boolean) => Promise<void>
   togglePlayPause: () => Promise<void>
@@ -332,6 +335,8 @@ let sideFlipTimer: ReturnType<typeof setTimeout> | null = null
 let lastPlaybackPersistTs = 0
 let restoredAudioPending = false
 let consecutiveAutoSkips = 0
+let guessAutoAppendPlayCount = 0
+let guessRadioAdvanceCount = 0
 let lastSkipDirection: 1 | -1 = 1
 let lastLyricsSnapshotSync = 0
 
@@ -541,6 +546,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeView: 'shelf',
   previousView: 'shelf',
   viewStack: [],
+  instantUpperReveal: false,
   spaces: {
     local: createEmptySpace('local'),
     netease: createEmptySpace('netease'),
@@ -739,6 +745,16 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
         onPlayThresholdReached: (track) => {
           void window.vinylAPI?.recordPlay(track.source, track.id)
+          const st = get()
+          const targetSource = st.guessRadioMode && st.guessRadioSource ? st.guessRadioSource : st.activeSource
+          const curFeed = st.spaces[targetSource]?.exploreFeed
+          if (!curFeed || curFeed.guessYouLike.length >= 150) return
+          guessAutoAppendPlayCount += 1
+          const triggerEvery = st.guessRadioMode ? 2 : 3
+          if (guessAutoAppendPlayCount >= triggerEvery) {
+            guessAutoAppendPlayCount = 0
+            void get().loadMoreGuessYouLike(st.guessRadioMode)
+          }
         }
       })
     }
@@ -911,10 +927,27 @@ export const useAppStore = create<AppState>((set, get) => ({
         const cur = get().currentTrack
         if (cur) void get().toggleLikeTrack(cur)
       } else if (cmd === 'openPlayer') {
-        if (get().currentTrack) get().openPlayerView()
+        if (get().currentTrack) {
+          set({
+            instantUpperReveal: true,
+            showSettings: false,
+            showQueueDrawer: false,
+            showSourceHub: false,
+            playlistPickerTrack: null
+          })
+          get().openPlayerView()
+          setTimeout(() => set({ instantUpperReveal: false }), 260)
+        }
       } else if (cmd === 'openAlbum') {
         const cur = get().currentTrack
         if (cur) {
+          set({
+            instantUpperReveal: true,
+            showSettings: false,
+            showQueueDrawer: false,
+            showSourceHub: false,
+            playlistPickerTrack: null
+          })
           const sp = get().spaces[cur.source]
           const existing = [
             ...(sp?.shelf?.visibleAlbums ?? []),
@@ -933,12 +966,32 @@ export const useAppStore = create<AppState>((set, get) => ({
               collectedTrackCount: 0
             }
           )
+          setTimeout(() => set({ instantUpperReveal: false }), 260)
         }
       } else if (cmd === 'openArtist') {
         const cur = get().currentTrack
         if (cur) {
+          set({
+            instantUpperReveal: true,
+            showSettings: false,
+            showQueueDrawer: false,
+            showSourceHub: false,
+            playlistPickerTrack: null
+          })
           const primaryArtist = cur.artist.split(/\s*(?:\/|&|,|、)\s*/)[0]?.trim() || cur.artist
-          void get().openArtist(cur.source, primaryArtist)
+          let hintMid: string | undefined = cur.extra?.artistId || undefined
+          for (const pair of (cur.extra?.singerMids ?? '').split('|')) {
+            const sep = pair.lastIndexOf(':')
+            if (sep > 0) {
+              const name = pair.slice(0, sep).trim().toLowerCase()
+              if (name === primaryArtist.toLowerCase()) {
+                hintMid = pair.slice(sep + 1).trim()
+                break
+              }
+            }
+          }
+          void get().openArtist(cur.source, primaryArtist, hintMid, get().playerPalette)
+          setTimeout(() => set({ instantUpperReveal: false }), 260)
         }
       }
     })
@@ -1211,6 +1264,8 @@ export const useAppStore = create<AppState>((set, get) => ({
     const tracks = st.spaces[src]?.exploreFeed?.guessYouLike ?? []
     if (tracks.length === 0) return
     const safeIdx = Math.max(0, Math.min(tracks.length - 1, startIndex))
+    guessAutoAppendPlayCount = 0
+    guessRadioAdvanceCount = 0
     set({ guessRadioMode: true, guessRadioSource: src })
     await get().playTrackList(tracks, safeIdx, false, false)
     set({ guessRadioMode: true, guessRadioSource: src })
@@ -1750,6 +1805,51 @@ export const useAppStore = create<AppState>((set, get) => ({
     await playTrackList(nextQueue, insertAt, false, true)
   },
 
+  playTrackNext: (track: Track) => {
+    const { queue, queueIndex, currentTrack, playTrackList, showToast } = get()
+    if (queue.length === 0 || !currentTrack) {
+      void playTrackList([track], 0, false)
+      showToast(`开始播放「${track.title}」`)
+      return
+    }
+    if (currentTrack.id === track.id && currentTrack.source === track.source) {
+      showToast(`正在播放「${track.title}」`)
+      return
+    }
+    const existingIdx = queue.findIndex((t) => t.id === track.id && t.source === track.source)
+    let nextQueue = [...queue]
+    let nextCurrentIdx = queueIndex
+    if (existingIdx >= 0) {
+      nextQueue.splice(existingIdx, 1)
+      if (existingIdx < nextCurrentIdx) {
+        nextCurrentIdx = Math.max(0, nextCurrentIdx - 1)
+      }
+    }
+    const insertAt = Math.min(nextQueue.length, Math.max(0, nextCurrentIdx + 1))
+    nextQueue.splice(insertAt, 0, track)
+    set({ queue: nextQueue, queueIndex: nextCurrentIdx })
+    persistPlaybackSession(get(), false)
+    showToast(`已设为下一首播放：「${track.title}」`)
+  },
+
+  addTrackToQueue: (track: Track) => {
+    const { queue, currentTrack, playTrackList, showToast } = get()
+    if (queue.length === 0 || !currentTrack) {
+      void playTrackList([track], 0, false)
+      showToast(`已添加到播放队列并开始播放：「${track.title}」`)
+      return
+    }
+    const exists = queue.some((t) => t.id === track.id && t.source === track.source)
+    if (exists) {
+      showToast(`「${track.title}」已在播放队列中`)
+      return
+    }
+    const nextQueue = [...queue, track]
+    set({ queue: nextQueue })
+    persistPlaybackSession(get(), false)
+    showToast(`已添加到播放队列：「${track.title}」`)
+  },
+
   playTrackList: async (
     tracks: Track[],
     startIndex = 0,
@@ -2171,8 +2271,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().playTrackList(activeQueue, nextIdx, false, guessRadioMode, {
       crossfadeSec
     })
-    if (guessRadioMode && nextIdx >= activeQueue.length - 3) {
-      void get().loadMoreGuessYouLike(true)
+    if (guessRadioMode) {
+      guessRadioAdvanceCount += 1
+      if (guessRadioAdvanceCount >= 3 || nextIdx >= activeQueue.length - 4) {
+        guessRadioAdvanceCount = 0
+        void get().loadMoreGuessYouLike(true)
+      }
     }
   },
 
