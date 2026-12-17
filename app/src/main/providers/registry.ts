@@ -1,4 +1,5 @@
 import type { MusicSource, OnlineSource } from '../../shared/types'
+import type { AppleMusicCompanion } from './appleMusicCompanion'
 import { AppleMusicProvider } from './appleMusicProvider'
 import { BodianProvider } from './bodianProvider'
 import { CustomSourceProvider } from './customSourceProvider'
@@ -22,7 +23,7 @@ export class ProviderRegistry {
   readonly apple: AppleMusicProvider
   readonly custom: CustomSourceProvider
 
-  constructor(ctx: ProviderContext) {
+  constructor(ctx: ProviderContext, appleCompanion?: AppleMusicCompanion | null) {
     this.local = new LocalProvider(ctx)
     this.netease = new NeteaseProvider(ctx)
     this.qq = new QQMusicProvider(ctx)
@@ -31,7 +32,7 @@ export class ProviderRegistry {
     this.spotify = new SpotifyProvider(ctx)
     this.qishui = new QishuiProvider(ctx)
     this.bodian = new BodianProvider(ctx)
-    this.apple = new AppleMusicProvider(ctx)
+    this.apple = new AppleMusicProvider(ctx, appleCompanion)
     this.custom = new CustomSourceProvider(ctx)
   }
 

@@ -1157,7 +1157,7 @@ export const SettingsDrawer: React.FC = () => {
               </div>
             </div>
             <span className="settings-version-pill">
-              v{appInfo?.version ?? '1.4.2'}
+              v{appInfo?.version ?? '1.4.3'}
             </span>
           </div>
         </section>

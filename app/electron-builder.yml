@@ -13,6 +13,8 @@ electronLanguages:
 extraResources:
   - from: build/VinylSmtcBridge.exe
     to: VinylSmtcBridge.exe
+  - from: build/apple-music-companion
+    to: apple-music-companion
   - from: build/icon.png
     to: icon.png
   - from: build/icon.ico

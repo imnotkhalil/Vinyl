@@ -2,6 +2,7 @@ import { join } from 'path'
 import * as electron from 'electron'
 import { app } from 'electron'
 import { registerIpcHandlers } from './ipcHandlers'
+import { AppleMusicCompanion } from './providers/appleMusicCompanion'
 import { AppleMusicKitBridge } from './providers/appleMusicKitBridge'
 import {
   mountLocalStreamProtocol,
@@ -54,6 +55,7 @@ let registry: ProviderRegistry | null = null
 let windowManager: WindowManager | null = null
 let windowsSmtc: WindowsSmtcService | null = null
 let appleBridge: AppleMusicKitBridge | null = null
+let appleCompanion: AppleMusicCompanion | null = null
 
 app.on('second-instance', () => {
   windowManager?.showMainWindow()
@@ -86,18 +88,29 @@ app.whenReady().then(async () => {
     windowManager.attachSmtc(windowsSmtc)
   }
 
-  registry = new ProviderRegistry({
-    db,
-    vault,
-    cache,
-    getMainWindow: () => windowManager?.getMainWindow() ?? null,
-    emitScanProgress: (ev) => windowManager?.emitScanProgress(ev),
-    emitLibraryChanged: (src) => windowManager?.emitLibraryChanged(src)
+  appleCompanion = new AppleMusicCompanion()
+  appleCompanion.setStateSink((payload) => {
+    const mainWin = windowManager?.getMainWindow()
+    if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.webContents.send('applePlayback:state', payload)
+    }
   })
+
+  registry = new ProviderRegistry(
+    {
+      db,
+      vault,
+      cache,
+      getMainWindow: () => windowManager?.getMainWindow() ?? null,
+      emitScanProgress: (ev) => windowManager?.emitScanProgress(ev),
+      emitLibraryChanged: (src) => windowManager?.emitLibraryChanged(src)
+    },
+    appleCompanion
+  )
 
   mountLocalStreamProtocol(db, cache)
   appleBridge = new AppleMusicKitBridge()
-  registerIpcHandlers({ db, cache, registry, windowManager, appleBridge })
+  registerIpcHandlers({ db, cache, registry, windowManager, appleBridge, appleCompanion })
 
   const settings = db.getSettings()
   windowManager.createMainWindow(settings)
@@ -106,6 +119,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   windowManager?.setQuitting(true)
+  appleCompanion?.dispose()
   appleBridge?.dispose()
   windowsSmtc?.dispose()
   registry?.dispose()

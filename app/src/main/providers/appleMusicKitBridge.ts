@@ -142,7 +142,7 @@ function buildMusicKitBridgeHtml(): string {
         developerToken: devToken,
         storefrontId: storefront || 'cn',
         bitrate: MK.PlaybackBitrate ? MK.PlaybackBitrate.HIGH : 256,
-        app: { name: 'Vinyl', build: '1.4.2' }
+        app: { name: 'Vinyl', build: '1.4.3' }
       });
     } catch (_) {
       music = MK.getInstance();

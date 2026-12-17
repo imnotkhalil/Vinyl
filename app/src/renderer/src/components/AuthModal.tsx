@@ -40,7 +40,13 @@ const ORDERED_SOURCES: MusicSource[] = [
   'local'
 ]
 
-const QR_SUPPORTED_SOURCES = new Set<OnlineSource>(['qq', 'netease', 'kugou', 'kugou_lite'])
+const QR_SUPPORTED_SOURCES = new Set<OnlineSource>([
+  'qq',
+  'netease',
+  'kugou',
+  'kugou_lite',
+  'bodian'
+])
 
 const WEB_LOGIN_COPY: Partial<
   Record<OnlineSource, { badge: string; title: string; subtitle: string; note: string }>
@@ -93,7 +99,7 @@ export const AuthModal: React.FC = () => {
   const [wxSession, setWxSession] = useState<QrLoginSession | null>(null)
   const [statusText, setStatusText] = useState('正在生成二维码...')
   const [qrLoading, setQrLoading] = useState(false)
-  const [fallbackBusy, setFallbackBusy] = useState(false)
+  const [fallbackBusySource, setFallbackBusySource] = useState<OnlineSource | null>(null)
   const [syncing, setSyncing] = useState(false)
   const [expired, setExpired] = useState(false)
   const [loginStage, setLoginStage] = useState<
@@ -406,14 +412,14 @@ export const AuthModal: React.FC = () => {
     if (!isOnline) return
     const target = selectedSource as OnlineSource
     stopPolling()
-    setFallbackBusy(true)
+    setFallbackBusySource(target)
     try {
       const auth = await window.vinylAPI.openWebLoginFallback(target)
       await runLoginCelebration(target, auth?.profile)
     } catch (err) {
       setStatusText(err instanceof Error ? err.message : '官方窗口登录未完成')
     } finally {
-      setFallbackBusy(false)
+      setFallbackBusySource((cur) => (cur === target ? null : cur))
     }
   }
 
@@ -902,7 +908,7 @@ export const AuthModal: React.FC = () => {
                 <div className="source-hub-profile-avatar-wrap">
                   <div
                     className={`source-hub-profile-avatar source-hub-profile-avatar-fallback is-brand-emblem ${
-                      fallbackBusy ? 'is-pulsing' : ''
+                      fallbackBusySource === selectedSource ? 'is-pulsing' : ''
                     }`}
                     style={{
                       background: meta.badgeBg,
@@ -937,15 +943,21 @@ export const AuthModal: React.FC = () => {
                 <div className="source-hub-actions">
                   <button
                     className="source-hub-btn primary"
-                    disabled={fallbackBusy}
+                    disabled={fallbackBusySource === selectedSource && selectedSource !== 'apple'}
                     onClick={() => void handleWebFallback()}
                   >
-                    {fallbackBusy ? (
+                    {fallbackBusySource === selectedSource ? (
                       <Loader2 size={14} className="dock-mini-cover spinning" />
                     ) : (
                       <ExternalLink size={14} />
                     )}
-                    <span>{fallbackBusy ? '等待全屏官网登录...' : '全屏打开官网登录'}</span>
+                    <span>
+                      {fallbackBusySource === selectedSource
+                        ? selectedSource === 'apple'
+                          ? '登录中（点击置顶窗口）'
+                          : '等待全屏官网登录...'
+                        : '全屏打开官网登录'}
+                    </span>
                   </button>
                 </div>
               </div>
@@ -1057,11 +1069,11 @@ export const AuthModal: React.FC = () => {
                   </button>
                   <button
                     className="source-hub-btn"
-                    disabled={fallbackBusy}
+                    disabled={fallbackBusySource === 'qq'}
                     onClick={() => void handleWebFallback()}
                   >
                     <ExternalLink size={13} />
-                    <span>{fallbackBusy ? '登录中...' : '全屏官网登录'}</span>
+                    <span>{fallbackBusySource === 'qq' ? '登录中...' : '全屏官网登录'}</span>
                   </button>
                 </div>
               </div>
@@ -1230,14 +1242,18 @@ export const AuthModal: React.FC = () => {
                       <RefreshCw size={13} />
                       <span>刷新二维码</span>
                     </button>
-                    <button
-                      className="source-hub-btn"
-                      disabled={fallbackBusy}
-                      onClick={() => void handleWebFallback()}
-                    >
-                      <ExternalLink size={13} />
-                      <span>{fallbackBusy ? '登录中...' : '全屏官网登录'}</span>
-                    </button>
+                    {selectedSource !== 'bodian' && (
+                      <button
+                        className="source-hub-btn"
+                        disabled={fallbackBusySource === selectedSource}
+                        onClick={() => void handleWebFallback()}
+                      >
+                        <ExternalLink size={13} />
+                        <span>
+                          {fallbackBusySource === selectedSource ? '登录中...' : '全屏官网登录'}
+                        </span>
+                      </button>
+                    )}
                   </div>
                 )}
               </div>

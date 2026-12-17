@@ -1,6 +1,6 @@
 {
   "name": "vinyl-player",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "Immersive desktop vinyl music player for Local, NetEase Cloud Music, QQ Music, and Kugou Music",
   "main": "./out/main/index.js",
   "author": "Vinyl",
@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@neteasecloudmusicapienhanced/api": "^4.41.1",
+    "bodian-music-api": "0.1.2",
     "lucide-react": "^1.85.0",
     "music-metadata": "^13.0.3",
     "qrc-decoder": "^1.0.2",

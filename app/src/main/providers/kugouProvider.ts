@@ -185,8 +185,7 @@ function buildKugouProtocolHeaders(
   dfid: string,
   mid: string,
   clienttime: string,
-  router?: string,
-  cookie?: string
+  router?: string
 ): Record<string, string> {
   return {
     'User-Agent': KUGOU_ANDROID_UA,
@@ -197,8 +196,7 @@ function buildKugouProtocolHeaders(
     'kg-thash': '5d816a0',
     'kg-rec': '1',
     'kg-rf': 'B9EDA08A64250DEFFBCADDEE00F8F25F',
-    ...(router ? { 'x-router': router } : {}),
-    ...(cookie ? { Cookie: cookie } : {})
+    ...(router ? { 'x-router': router } : {})
   }
 }
 
@@ -301,8 +299,8 @@ export class KugouProvider implements OnlineMusicProvider {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     acceptJson?: (json: any) => boolean
   ): Promise<any> {
-    const { userid, token, cookie, mid } = this.getAuthTokens()
-    const dfid = await this.ensureDfid()
+    const { userid, token, mid } = this.getAuthTokens()
+    const registeredDfid = await this.ensureDfid()
     const method = bodyPayload === null ? 'GET' : 'POST'
     const bodyStr = bodyPayload === null ? '' : JSON.stringify(bodyPayload)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -310,54 +308,50 @@ export class KugouProvider implements OnlineMusicProvider {
       Boolean(json && Number(json.status) === 1 && json.data && (!acceptJson || acceptJson(json)))
 
     const attempts: Array<{
-      mode: 'lite' | 'android' | 'web'
+      mode: 'lite' | 'android' | 'pc' | 'web'
       appid: string
       clientver: string
       plat: string
+      dfid: string
     }> = this.isLite
       ? [
-          { mode: 'lite', appid: KUGOU_LITE_APPID, clientver: KUGOU_LITE_CLIENTVER, plat: '1' },
-          { mode: 'android', appid: '1005', clientver: '20489', plat: '1' },
-          { mode: 'web', appid: '1014', clientver: '8131', plat: '4' }
+          { mode: 'lite', appid: KUGOU_LITE_APPID, clientver: KUGOU_LITE_CLIENTVER, plat: '1', dfid: registeredDfid },
+          { mode: 'lite', appid: KUGOU_LITE_APPID, clientver: KUGOU_LITE_CLIENTVER, plat: '1', dfid: '-' },
+          { mode: 'android', appid: '1005', clientver: '20489', plat: '1', dfid: registeredDfid },
+          { mode: 'pc', appid: '1001', clientver: '11583', plat: '0', dfid: registeredDfid },
+          { mode: 'web', appid: '1014', clientver: '8131', plat: '4', dfid: registeredDfid }
         ]
       : [
-          { mode: 'android', appid: '1005', clientver: '20489', plat: '1' },
-          { mode: 'lite', appid: KUGOU_LITE_APPID, clientver: KUGOU_LITE_CLIENTVER, plat: '1' },
-          { mode: 'web', appid: '1014', clientver: '8131', plat: '4' }
+          { mode: 'android', appid: '1005', clientver: '20489', plat: '1', dfid: registeredDfid },
+          { mode: 'android', appid: '1005', clientver: '20489', plat: '1', dfid: '-' },
+          { mode: 'pc', appid: '1001', clientver: '11583', plat: '0', dfid: registeredDfid },
+          { mode: 'lite', appid: KUGOU_LITE_APPID, clientver: KUGOU_LITE_CLIENTVER, plat: '1', dfid: registeredDfid },
+          { mode: 'web', appid: '1014', clientver: '8131', plat: '4', dfid: registeredDfid }
         ]
 
     for (const att of attempts) {
       try {
-        const clienttime =
-          att.mode === 'web' ? String(Date.now()) : String(Math.floor(Date.now() / 1000))
+        const clienttime = String(Math.floor(Date.now() / 1000))
         const params: Record<string, string> = {
+          ...extraQuery,
           appid: att.appid,
           clienttime,
           clientver: att.clientver,
-          dfid,
+          dfid: att.dfid,
           mid,
           plat: att.plat,
           uuid: '-',
           ...(att.mode === 'web' ? { srcappid: '2919' } : {}),
           ...(token ? { token } : {}),
-          ...(userid ? { userid } : {}),
-          ...extraQuery
+          ...(userid ? { userid } : {})
         }
         const qs =
           att.mode === 'lite'
             ? signKugouLiteParams(params, bodyStr)
-            : att.mode === 'android'
-              ? signKugouAndroidParams(params, bodyStr)
-              : signKugouWebParams(params, bodyStr)
-        const headers: Record<string, string> =
-          att.mode === 'web'
-            ? {
-                'User-Agent': KUGOU_UA,
-                Referer: 'https://www.kugou.com/',
-                ...(router ? { 'x-router': router } : {}),
-                ...(cookie ? { Cookie: cookie } : {})
-              }
-            : buildKugouProtocolHeaders(dfid, mid, clienttime, router, cookie)
+            : att.mode === 'web'
+              ? signKugouWebParams(params, bodyStr)
+              : signKugouAndroidParams(params, bodyStr)
+        const headers = buildKugouProtocolHeaders(att.dfid, mid, clienttime, router)
         if (method === 'POST') {
           headers['Content-Type'] = 'application/json'
         }
@@ -574,7 +568,7 @@ export class KugouProvider implements OnlineMusicProvider {
     try {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const hasPlaylists = (j: any) => {
-        const list = j?.data?.info ?? j?.data?.list
+        const list = j?.data?.info ?? j?.data?.list ?? j?.data?.lists
         return Array.isArray(list) && list.length > 0
       }
 
@@ -589,7 +583,7 @@ export class KugouProvider implements OnlineMusicProvider {
             page: 1,
             pagesize: 100
           },
-          { plat: '1', userid: String(Number(userid) || userid), token },
+          { userid: String(Number(userid) || userid), token },
           'cloudlist.service.kugou.com',
           hasPlaylists
         )) ??
@@ -601,9 +595,9 @@ export class KugouProvider implements OnlineMusicProvider {
             total_ver: 0,
             type: 2,
             page: 1,
-            pagesize: 100
+            pagesize: 50
           },
-          { plat: '1', userid: String(Number(userid) || userid), token },
+          { userid: String(Number(userid) || userid), token },
           'cloudlist.service.kugou.com',
           hasPlaylists
         )) ??
@@ -615,39 +609,52 @@ export class KugouProvider implements OnlineMusicProvider {
             total_ver: 0,
             type: 2,
             page: 1,
-            pagesize: 100
+            pagesize: 50
           },
-          { plat: '1', userid: String(Number(userid) || userid), token },
+          { userid: String(Number(userid) || userid), token },
           'cloudlist.service.kugou.com',
           hasPlaylists
         ))
 
-      const rawList = json?.data?.info ?? json?.data?.list ?? []
+      const rawList = json?.data?.info ?? json?.data?.list ?? json?.data?.lists ?? []
       if (!Array.isArray(rawList) || rawList.length === 0) return []
 
-      // Filter out Kugou internal non-playlist buckets (type 0 = default empty bucket when count 0 & unnamed)
+      // Filter out collected albums (handled in getAlbumShelf) and unnamed empty buckets
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const validList = rawList.filter((p: any) => p && (p.name || p.listid !== undefined))
+      const validList = rawList.filter((p: any) => {
+        if (!p || (!p.name && p.listid === undefined)) return false
+        const isCollectedAlbum =
+          Number(p.source) === 2 &&
+          (Number(p.type) === 2 || Boolean(p.musiclib_id) || Boolean(p.album_id)) &&
+          !p.global_collection_id
+        return !isCollectedAlbum
+      })
       return validList.map((p, idx) => {
-        const listid = String(p.listid ?? idx)
+        const listid = String(p.listid ?? p.list_id ?? idx)
         const globalId = p.global_collection_id ? String(p.global_collection_id) : undefined
         const id = globalId || listid
         this.playlistMetaMap.set(id, { listid, globalId })
-        const name = String(p.name ?? '未命名歌单')
+        const name = String(p.name ?? p.listname ?? '未命名歌单')
         const isLiked =
-          Number(p.listid) === 2 || name.includes('我喜欢') || (idx === 0 && name.includes('默认收藏'))
+          Number(p.listid ?? p.list_id) === 2 ||
+          name === '我喜欢' ||
+          name.includes('我喜欢') ||
+          (idx === 0 && name.includes('默认收藏'))
         if (isLiked) this.likedPlaylistId = id
         const isOwner =
           isLiked ||
           Number(p.type ?? 1) === 1 ||
           String(p.list_create_userid ?? '') === String(userid)
+        const trackCount = Number(
+          p.count ?? p.song_count ?? p.m_count ?? p.total ?? p.music_num ?? 0
+        )
         return {
           id,
           source: this.source,
           title: name,
           creator: String(p.list_create_username ?? ''),
           coverUrl: isLiked ? LIKED_PLAYLIST_COVER_URL : normalizeKugouCover(p.pic),
-          trackCount: Number(p.count ?? 0),
+          trackCount: Number.isFinite(trackCount) ? trackCount : 0,
           isLikedPlaylist: isLiked,
           canEdit: isOwner
         }
@@ -769,70 +776,87 @@ export class KugouProvider implements OnlineMusicProvider {
         return Array.isArray(list) && list.length > 0
       }
 
-      // Primary: KuGouMusicApi official GET /pubsongs/v2/get_other_list_file_nofilt
-      let json = globalId
-        ? await this.callCloudlistGateway(
+      // Primary: KuGouMusicApi official GET /pubsongs/v2/get_other_list_file_nofilt (pagesize <= 100!)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const collectedSongs: any[] = []
+      if (globalId) {
+        const PAGE_SIZE = 100
+        for (let page = 0; page < 3; page++) {
+          const pageJson = await this.callCloudlistGateway(
             '/pubsongs/v2/get_other_list_file_nofilt',
             null,
             {
               area_code: '1',
-              begin_idx: '0',
-              plat: '1',
+              begin_idx: String(page * PAGE_SIZE),
               type: '1',
               mode: '1',
               personal_switch: '1',
               extend_fields: 'abtags,hot_cmt,popularization',
-              pagesize: '300',
+              pagesize: String(PAGE_SIZE),
               global_collection_id: globalId
             },
             undefined,
             hasSongs
           )
-        : null
+          const pageItems = pageJson?.data?.songs ?? pageJson?.data?.info ?? []
+          if (!Array.isArray(pageItems) || pageItems.length === 0) break
+          collectedSongs.push(...pageItems)
+          if (pageItems.length < PAGE_SIZE) break
+        }
+      }
 
-      if (!hasSongs(json) && globalId) {
-        json = await this.callCloudlistGateway(
+      // Fallback 1: KuGouMusicApi official POST /v4/get_list_all_file (matches playlist_track_all_new.js!)
+      if (collectedSongs.length === 0) {
+        const v4Json = await this.callCloudlistGateway(
+          '/v4/get_list_all_file',
+          {
+            listid: Number(listid) || listid,
+            userid: Number(userid) || userid,
+            area_code: 1,
+            show_relate_goods: 0,
+            pagesize: 100,
+            allplatform: 1,
+            show_cover: 1,
+            type: 0,
+            token,
+            page: 1
+          },
+          {},
+          'cloudlist.service.kugou.com',
+          hasSongs
+        )
+        const v4Items = v4Json?.data?.songs ?? v4Json?.data?.info ?? []
+        if (Array.isArray(v4Items) && v4Items.length > 0) {
+          collectedSongs.push(...v4Items)
+        }
+      }
+
+      // Fallback 2: POST /v2/get_other_list_file on pubsongs.kugou.com
+      if (collectedSongs.length === 0 && globalId) {
+        const v2Json = await this.callCloudlistGateway(
           '/v2/get_other_list_file',
           {
             global_collection_id: globalId,
-            pagesize: 300,
+            pagesize: 100,
             page: 1,
             area_code: 1,
             begin_idx: 0
           },
           {
             global_collection_id: globalId,
-            pagesize: '300',
+            pagesize: '100',
             page: '1'
           },
           'pubsongs.kugou.com',
           hasSongs
         )
+        const v2Items = v2Json?.data?.songs ?? v2Json?.data?.info ?? []
+        if (Array.isArray(v2Items) && v2Items.length > 0) {
+          collectedSongs.push(...v2Items)
+        }
       }
 
-      if (!hasSongs(json)) {
-        json = await this.callCloudlistGateway(
-          '/v4/get_list_all_file',
-          {
-            userid: Number(userid) || userid,
-            token,
-            listid: Number(listid) || listid,
-            global_collection_id: globalId || '',
-            page: 1,
-            pagesize: 300,
-            area_code: 1
-          },
-          {
-            listid: String(listid),
-            page: '1',
-            pagesize: '300'
-          },
-          'cloudlist.service.kugou.com',
-          hasSongs
-        )
-      }
-
-      const songs = json?.data?.songs ?? json?.data?.info ?? []
+      const songs = collectedSongs
       if (!Array.isArray(songs)) return []
       const localCounts = this.ctx.db.getPlayCountMap(this.source)
       const isLikedList = Boolean(this.likedPlaylistId && playlistId === this.likedPlaylistId)
@@ -867,8 +891,8 @@ export class KugouProvider implements OnlineMusicProvider {
       const liked = playlists.find((p) => p.isLikedPlaylist)
       const candidates = [
         ...(liked ? [liked] : []),
-        ...playlists.filter((p) => p !== liked && p.trackCount > 0)
-      ].slice(0, 4)
+        ...playlists.filter((p) => p !== liked)
+      ].slice(0, 6)
 
       const seen = new Set<string>()
       for (const pl of candidates) {
@@ -1109,7 +1133,7 @@ export class KugouProvider implements OnlineMusicProvider {
       const qs = this.isLite ? signKugouLiteParams(params) : signKugouAndroidParams(params)
       const ua = this.isLite ? KUGOU_LITE_UA : KUGOU_ANDROID_UA
       const res = await fetch(`https://gateway.kugou.com/v5/url?${qs}`, {
-        headers: buildKugouProtocolHeaders(dfid, mid, clienttime, 'trackercdn.kugou.com', cookie)
+        headers: buildKugouProtocolHeaders(dfid, mid, clienttime, 'trackercdn.kugou.com')
       })
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const json = (await res.json().catch(() => null)) as any
