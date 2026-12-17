@@ -28,7 +28,7 @@ export const SITE_CONFIG = {
       subtitle: '自动配置桌面快捷方式、系统文件关联与原生 WinRT 高清媒体控制桥',
       fileName: 'Vinyl-1.4.2-x64-Setup.exe',
       size: '134.7 MB',
-      sha256: '414219777C33F32654923B71A7F0335D719BF220D0B36C520CD12FAB2503C9D6',
+      sha256: 'CF4964A7191DAC46F6F39E69F7FD705F38D134A174DF989569F207C977604DF1',
       downloadUrl: 'https://pan.quark.cn/s/8c6ef160eb64'
     },
     {
@@ -38,7 +38,7 @@ export const SITE_CONFIG = {
       subtitle: '解压即用、零注册表写入，适合放入移动固态硬盘随身携带',
       fileName: 'Vinyl-1.4.2-x64-Portable.exe',
       size: '118.2 MB',
-      sha256: '564517A9CE40F8DA490667A8A9CFBDAB5F5B836DAA2EF45CF20AD2B589D4F9C8',
+      sha256: 'B3AE508CF4046BDBF2FAD2FEB6020801BBC1C7780D7D566848F72054B03C5E0E',
       downloadUrl: 'https://pan.quark.cn/s/8c6ef160eb64'
     }
   ] as DownloadEdition[]

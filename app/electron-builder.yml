@@ -6,6 +6,7 @@ electronDownload:
 directories:
   buildResources: build
   output: dist
+afterSign: scripts/vmpSignAfterSign.cjs
 electronLanguages:
   - zh-CN
   - en-US
