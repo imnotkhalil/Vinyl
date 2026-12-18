@@ -34,7 +34,9 @@ export function registerIpcHandlers(deps: {
   const { db, cache, registry, windowManager, appleBridge, appleCompanion } = deps
 
   // Pre-warm Apple Music public web JWT in background so the very first album gets ~300ms direct amp-api hits
-  warmAppleMusicToken(cache)
+  if (process.platform !== 'darwin') warmAppleMusicToken(cache)
+  const localOnly = (source?: MusicSource) =>
+    source === 'local' && process.platform === 'darwin' && !db.getSettings().localOnlineLookup
 
   // ---- App Info ----
   ipcMain.handle('app:getVersionInfo', () => ({
@@ -81,9 +83,7 @@ export function registerIpcHandlers(deps: {
     return windowManager.isMiniOpen()
   })
   ipcMain.handle('window:toggleDynamicIsland', () => {
-    const next = windowManager.toggleDynamicIsland()
-    db.saveSettings({ dynamicIslandEnabled: next })
-    return next
+    return windowManager.toggleDynamicIsland()
   })
   ipcMain.handle('window:isDynamicIslandOpen', () => {
     return windowManager.isDynamicIslandOpen()
@@ -147,12 +147,7 @@ export function registerIpcHandlers(deps: {
     return windowManager.isDesktopLyricsOpen()
   })
   ipcMain.handle('window:setDesktopLyricsLocked', (_e, locked: boolean) => {
-    const nextLocked = windowManager.setDesktopLyricsLocked(locked)
-    const cur = db.getSettings()
-    if (cur.desktopLyrics) {
-      db.saveSettings({ desktopLyrics: { ...cur.desktopLyrics, locked: nextLocked } })
-    }
-    return nextLocked
+    return windowManager.setDesktopLyricsLocked(locked)
   })
   ipcMain.handle('window:isDesktopLyricsLocked', () => {
     return windowManager.isDesktopLyricsLocked()
@@ -172,9 +167,7 @@ export function registerIpcHandlers(deps: {
     const res = win
       ? await dialog.showOpenDialog(win, options)
       : await dialog.showOpenDialog(options)
-    if (res.canceled || res.filePaths.length === 0) {
-      return registry.local.getFolders()
-    }
+    if (res.canceled || res.filePaths.length === 0) return null
     for (const folder of res.filePaths) {
       await registry.local.addFolder(folder)
     }
@@ -488,7 +481,7 @@ export function registerIpcHandlers(deps: {
         }
       }
     }
-    return ensureBilingualLyrics(track, base, cache, Boolean(fastCacheOnly))
+    return ensureBilingualLyrics(track, base, cache, Boolean(fastCacheOnly) || localOnly(track.source))
   })
   ipcMain.handle('library:recordPlay', (_e, source: MusicSource, trackId: string) => {
     return db.incrementPlayCount(source, trackId)
@@ -575,6 +568,7 @@ export function registerIpcHandlers(deps: {
         coverUrl?: string
       }
     ) => {
+      if (localOnly(albumHint?.source)) return null
       return resolveAppleMotionCover(albumTitle, artist, cache, albumHint)
     }
   )

@@ -17,7 +17,7 @@ export interface WebLoginCapture {
 
 export function openWebLoginWindow(config: WebLoginConfig): Promise<WebLoginCapture> {
   return new Promise((resolve, reject) => {
-    const partition = `persist:vinyl-login-${config.source}`
+    const partition = `${process.platform === 'darwin' ? '' : 'persist:'}vinyl-login-${config.source}`
     const ses = session.fromPartition(partition)
 
     const loginWin = new BrowserWindow({

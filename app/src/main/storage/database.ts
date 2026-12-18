@@ -560,6 +560,12 @@ export class VinylDatabase {
       },
       hotkeys: {
         ...DEFAULT_APP_SETTINGS.hotkeys,
+        // Avoid taking Finder's Spotlight shortcut and the browser's tab shortcuts.
+        ...(process.platform === 'darwin' ? {
+          playPause: 'Control+Command+P',
+          nextTrack: 'Control+Command+Right',
+          prevTrack: 'Control+Command+Left'
+        } : {}),
         ...(parsed.hotkeys ?? {})
       }
     }

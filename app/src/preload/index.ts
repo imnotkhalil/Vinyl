@@ -12,6 +12,7 @@ import type {
   DesktopLyricsSettings,
   DesktopLyricsSnapshot,
   ExploreFeed,
+  LibraryMenuAction,
   LocalFolderInfo,
   LyricLine,
   LyricResult,
@@ -61,6 +62,12 @@ ipcRenderer.on('window:background-changed', (_e, backgrounded: boolean) => {
 })
 
 const vinylAPI = {
+  isMac: process.platform === 'darwin',
+  onLibraryMenu: (cb: (action: LibraryMenuAction) => void) => {
+    const handler = (_event: unknown, action: LibraryMenuAction) => cb(action)
+    ipcRenderer.on('library:menu', handler)
+    return () => { ipcRenderer.removeListener('library:menu', handler) }
+  },
   // Memory hygiene
   trimMemory: (): void => {
     try {
@@ -125,7 +132,7 @@ const vinylAPI = {
 
   // Local
   getLocalFolders: (): Promise<LocalFolderInfo[]> => ipcRenderer.invoke('local:getFolders'),
-  pickAndAddLocalFolder: (): Promise<LocalFolderInfo[]> => ipcRenderer.invoke('local:pickAndAddFolder'),
+  pickAndAddLocalFolder: (): Promise<LocalFolderInfo[] | null> => ipcRenderer.invoke('local:pickAndAddFolder'),
   removeLocalFolder: (folderPath: string): Promise<LocalFolderInfo[]> =>
     ipcRenderer.invoke('local:removeFolder', folderPath),
   rescanLocalFolders: (): Promise<LocalFolderInfo[]> => ipcRenderer.invoke('local:rescan'),

@@ -110,6 +110,11 @@ button {
   will-change: transform, opacity;
 }
 
+/* Keep the title and scan status clear of native traffic lights. */
+.macos .titlebar { padding-left: 96px; }
+.macos .shelf-brand-mark { left: 96px; top: 10px; }
+.macos:has(.titlebar-left > span) .shelf-brand-mark { visibility: hidden; }
+
 .titlebar.is-revealed {
   opacity: 1;
   transform: translate3d(0, 0, 0);

@@ -84,7 +84,7 @@ export const TitleBar: React.FC = () => {
     }
   }, [])
 
-  const showBar = revealed || isScanning
+  const showBar = revealed || isScanning || (window.vinylAPI?.isMac && !isFullscreen)
 
   return (
     <>
@@ -132,7 +132,7 @@ export const TitleBar: React.FC = () => {
           <button
             className={`tb-icon-btn ${isFullscreen ? 'active' : ''}`}
             onClick={() => void toggleFullscreen()}
-            title={isFullscreen ? '退出全屏 (F11)' : '全屏模式 (F11)'}
+            title={`${isFullscreen ? '退出全屏' : '全屏模式'} (${window.vinylAPI?.isMac ? '⌃⌘F' : 'F11'})`}
           >
             {isFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
           </button>
@@ -153,31 +153,35 @@ export const TitleBar: React.FC = () => {
             <Settings size={15} />
           </button>
 
-          <div
-            style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.16)', margin: '0 4px' }}
-          />
+          {!window.vinylAPI?.isMac && (
+            <>
+              <div
+                style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.16)', margin: '0 4px' }}
+              />
 
-          <button
-            className="tb-icon-btn"
-            onClick={() => void window.vinylAPI?.minimizeWindow()}
-            title="最小化"
-          >
-            <Minus size={15} />
-          </button>
-          <button
-            className="tb-icon-btn"
-            onClick={() => void window.vinylAPI?.maximizeWindow()}
-            title={isMaximized ? '还原' : '最大化'}
-          >
-            {isMaximized ? <Copy size={13} /> : <Square size={13} />}
-          </button>
-          <button
-            className="tb-icon-btn close"
-            onClick={() => void window.vinylAPI?.closeWindow()}
-            title="关闭"
-          >
-            <X size={15} />
-          </button>
+              <button
+                className="tb-icon-btn"
+                onClick={() => void window.vinylAPI?.minimizeWindow()}
+                title="最小化"
+              >
+                <Minus size={15} />
+              </button>
+              <button
+                className="tb-icon-btn"
+                onClick={() => void window.vinylAPI?.maximizeWindow()}
+                title={isMaximized ? '还原' : '最大化'}
+              >
+                {isMaximized ? <Copy size={13} /> : <Square size={13} />}
+              </button>
+              <button
+                className="tb-icon-btn close"
+                onClick={() => void window.vinylAPI?.closeWindow()}
+                title="关闭"
+              >
+                <X size={15} />
+              </button>
+            </>
+          )}
         </div>
       </header>
     </>

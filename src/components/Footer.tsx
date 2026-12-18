@@ -25,6 +25,10 @@ export const Footer: React.FC<FooterProps> = ({ onOpenDownload }) => {
               {SITE_CONFIG.tagline}。将模拟黑胶的触觉仪式、高透液态光学折射与母带级无损声学引擎融于方寸桌面。
             </p>
             <p className="font-mono text-[11px] text-zinc-500">{SITE_CONFIG.architecture}</p>
+            <p className="text-xs leading-relaxed text-zinc-400">
+              原作 <a className="hover:text-white" href="https://github.com/imnotkhalil">@imnotkhalil</a>
+              {' · '}macOS 移植 <a className="hover:text-white" href="https://github.com/lil-finger">@lil-finger</a>
+            </p>
           </div>
 
           {/* Column 2: Core Experience */}
@@ -102,6 +106,11 @@ export const Footer: React.FC<FooterProps> = ({ onOpenDownload }) => {
                 >
                   Windows 便携免装版
                 </button>
+              </li>
+              <li>
+                <a className="hover:text-white transition" href={`${SITE_CONFIG.githubUrl}/blob/main/macOS.md`}>
+                  macOS 测试版构建指南
+                </a>
               </li>
               <li className="text-xs text-zinc-500 pt-1">{SITE_CONFIG.platform}</li>
             </ul>

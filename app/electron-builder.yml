@@ -11,14 +11,8 @@ electronLanguages:
   - zh-CN
   - en-US
 extraResources:
-  - from: build/VinylSmtcBridge.exe
-    to: VinylSmtcBridge.exe
-  - from: build/apple-music-companion
-    to: apple-music-companion
   - from: build/icon.png
     to: icon.png
-  - from: build/icon.ico
-    to: icon.ico
 files:
   - out/**/*
   - package.json
@@ -28,7 +22,30 @@ files:
 asarUnpack:
   - out/main/sql-wasm.wasm
   - node_modules/sql.js/dist/sql-wasm.wasm
+mac:
+  icon: build/icon.png
+  category: public.app-category.music
+  minimumSystemVersion: "13.0"
+  target: dmg
+  artifactName: "${productName}-${version}-mac-${arch}.${ext}"
+  # Local builds only. A distribution build needs a Developer ID and notarization.
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+  extendInfo:
+    CFBundleDevelopmentRegion: zh_CN
+    NSMusicFolderUsageDescription: Vinyl 需要读取你选择的音乐文件、专辑封面和歌词。
+dmg:
+  sign: false
+  title: "Vinyl ${version}"
 win:
+  extraResources:
+    - from: build/VinylSmtcBridge.exe
+      to: VinylSmtcBridge.exe
+    - from: build/apple-music-companion
+      to: apple-music-companion
+    - from: build/icon.ico
+      to: icon.ico
   icon: build/icon.ico
   target:
     - target: nsis

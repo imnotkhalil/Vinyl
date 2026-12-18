@@ -43,10 +43,13 @@ export class CredentialVault {
   }
 
   private persist(): void {
+    // A locked or unavailable macOS Keychain must never downgrade cookies to Base64.
+    const encrypted = safeStorage.isEncryptionAvailable()
+    if (process.platform === 'darwin' && !encrypted) return
     mkdirSync(dirname(this.filePath), { recursive: true })
     const jsonStr = JSON.stringify(this.entries)
     let file: VaultFile
-    if (safeStorage.isEncryptionAvailable()) {
+    if (encrypted) {
       file = {
         encrypted: true,
         payload: safeStorage.encryptString(jsonStr).toString('base64')

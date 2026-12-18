@@ -184,6 +184,8 @@ Vinyl/
 
 ## 本地开发与打包
 
+本分支还提供 [macOS 测试版使用与构建指南](macOS.md)，涵盖 Apple 芯片、Intel 和通用安装包。
+
 ### 环境要求
 - **Node.js** `>= 20`（推荐 `22.x`）
 - **操作系统**：Windows 10 / 11（64 位，用于桌面端打包与 WinRT SMTC 桥接）
@@ -236,6 +238,11 @@ npm run dev
 > - **账号凭证本地加密保存**：第三方音乐平台登录态仅存储于本机受保护的凭据缓存中，仅用于直接请求对应官方音乐平台接口拉取你的歌单、收藏与音频流。
 
 ---
+
+## 创建者与贡献者
+
+- 原作与 Windows 客户端 · [@imnotkhalil](https://github.com/imnotkhalil)
+- [macOS 客户端移植](macOS.md) · [@lil-finger](https://github.com/lil-finger)
 
 ## 支持作者
 

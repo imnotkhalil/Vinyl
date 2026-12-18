@@ -1,6 +1,7 @@
 import { join } from 'path'
 import * as electron from 'electron'
 import { app } from 'electron'
+import { installMacMenu } from './macOS'
 import { registerIpcHandlers } from './ipcHandlers'
 import { AppleMusicCompanion } from './providers/appleMusicCompanion'
 import { AppleMusicKitBridge } from './providers/appleMusicKitBridge'
@@ -78,7 +79,8 @@ app.whenReady().then(async () => {
 
   const vault = new CredentialVault(join(userData, 'credentials.vault.json'))
   const cache = new DiskCache(join(userData, 'cache'))
-  windowManager = new WindowManager()
+  windowManager = new WindowManager(db)
+  if (process.platform === 'darwin') installMacMenu(windowManager)
 
   if (process.platform === 'win32') {
     windowsSmtc = new WindowsSmtcService(cache, {
@@ -124,6 +126,9 @@ app.on('before-quit', () => {
   windowsSmtc?.dispose()
   registry?.dispose()
   windowManager?.dispose()
+})
+
+app.on('will-quit', () => {
   db?.close()
 })
 
