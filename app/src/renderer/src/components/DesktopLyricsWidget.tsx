@@ -219,7 +219,7 @@ export const DesktopLyricsWidget: React.FC = () => {
         <button
           className="dl-btn no-drag"
           onClick={lockClickThrough}
-          title="锁定鼠标穿透（可从主窗口顶栏或系统托盘解锁）"
+          title={window.vinylAPI?.isMac ? '锁定鼠标穿透（可从菜单栏解锁）' : '锁定鼠标穿透（可从主窗口顶栏或系统托盘解锁）'}
         >
           <Lock size={13} />
         </button>

@@ -362,6 +362,8 @@ export interface LastPlaybackSession {
   crossAlbumHop?: boolean
 }
 
+export type LibraryMenuAction = 'settings' | 'search' | 'import'
+
 export interface AppSettings {
   lastSource?: MusicSource
   audioQuality: AudioQuality
@@ -404,6 +406,7 @@ export interface AppSettings {
   audioDsp?: AudioDspSettings
   desktopLyrics?: DesktopLyricsSettings
   hotkeys: HotkeySettings
+  localOnlineLookup?: boolean
   minimizeToTray: boolean
   zenAutoFadeSec: number
   /** Whether to auto-hide the top track pill & bottom player dock in Widescreen Cinema mode */

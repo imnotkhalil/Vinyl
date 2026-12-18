@@ -70,7 +70,7 @@ function walkAudioFiles(rootDir: string): string[] {
       const full = join(dir, entry.name)
       if (entry.isDirectory()) {
         if (!entry.name.startsWith('.')) stack.push(full)
-      } else if (entry.isFile()) {
+      } else if (entry.isFile() && !entry.name.startsWith('._')) {
         if (SUPPORTED_AUDIO_EXTS.has(extname(entry.name).toLowerCase())) {
           results.push(full)
         }

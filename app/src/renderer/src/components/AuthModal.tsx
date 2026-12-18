@@ -669,8 +669,7 @@ export const AuthModal: React.FC = () => {
                   <button
                     className="source-hub-btn primary"
                     onClick={async () => {
-                      await pickAndAddLocalFolder()
-                      await setActiveSource('local')
+                      if (await pickAndAddLocalFolder()) await setActiveSource('local')
                     }}
                   >
                     <FolderPlus size={14} />
@@ -936,8 +935,10 @@ export const AuthModal: React.FC = () => {
                       `在官方登录窗口完成 ${meta.label} 认证后自动同步个人曲库。`}
                 </div>
                 <p className="source-hub-hint">
-                  {WEB_LOGIN_COPY[selectedSource as OnlineSource]?.note ||
-                    '凭证仅通过 Windows DPAPI 加密留存本机，仅用于同步你的个人曲库与合法播放权限。'}
+                  {window.vinylAPI?.isMac
+                    ? '登录凭证由 macOS 钥匙串保护。系统加密不可用时，仅在本次运行中保留。'
+                    : WEB_LOGIN_COPY[selectedSource as OnlineSource]?.note ||
+                      '凭证仅通过 Windows DPAPI 加密留存本机，仅用于同步你的个人曲库与合法播放权限。'}
                 </p>
 
                 <div className="source-hub-actions">

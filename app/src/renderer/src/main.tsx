@@ -22,6 +22,7 @@ const isLyricsRoute = routeHash === '#lyrics'
 const isIslandRoute = routeHash === '#island'
 if (!isMiniRoute && !isLyricsRoute && !isIslandRoute) {
   document.body.classList.add('main-window-body')
+  if (window.vinylAPI?.isMac) document.body.classList.add('macos')
 }
 
 ReactDOM.createRoot(document.getElementById('root')!).render(

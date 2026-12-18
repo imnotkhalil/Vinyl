@@ -50,6 +50,12 @@ const MATERIAL_OPTIONS: Array<{ id: VinylMaterial; label: string }> = [
   { id: 'frosted', label: '水晶 CD 盘' }
 ]
 
+function shortcut(value: string): string {
+  if (!window.vinylAPI?.isMac) return value
+  return value.replace('CommandOrControl+', '⌘').replace('Control+', '⌃').replace('Command+', '⌘')
+    .replace('Alt+', '⌥').replace('Space', '空格').replace('Right', '→').replace('Left', '←')
+}
+
 export const SettingsDrawer: React.FC = () => {
   const show = useAppStore((s) => s.showSettings)
   const settings = useAppStore((s) => s.settings)
@@ -1110,7 +1116,7 @@ export const SettingsDrawer: React.FC = () => {
           <h4 className="settings-section-title">桌面行为与缓存</h4>
 
           <label className="settings-list-card" style={{ fontSize: 13 }}>
-            <span>关闭窗口时最小化到系统托盘</span>
+            <span>{window.vinylAPI?.isMac ? '关闭主窗口后继续在后台运行（⌘Q 退出）' : '关闭窗口时最小化到系统托盘'}</span>
             <input
               type="checkbox"
               checked={settings.minimizeToTray}
@@ -1118,9 +1124,25 @@ export const SettingsDrawer: React.FC = () => {
             />
           </label>
 
+          {window.vinylAPI?.isMac && (
+            <label className="settings-list-card" style={{ fontSize: 13 }}>
+              <div>
+                <div>为本地音乐联网匹配动态封面和翻译</div>
+                <div className="settings-sub-meta" style={{ marginTop: 4 }}>
+                  开启后会向 Apple 查询歌曲、专辑和歌手信息，并将待翻译的歌词发送给 Google。
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(settings.localOnlineLookup)}
+                onChange={(e) => void updateSettings({ localOnlineLookup: e.target.checked })}
+              />
+            </label>
+          )}
+
           <div className="settings-group-box settings-hotkey-box">
-            <div>全局播放/暂停：{settings.hotkeys.playPause}</div>
-            <div>全局下一曲 / 上一曲：{settings.hotkeys.nextTrack} / {settings.hotkeys.prevTrack}</div>
+            <div>全局播放/暂停：{shortcut(settings.hotkeys.playPause)}</div>
+            <div>全局下一曲 / 上一曲：{shortcut(settings.hotkeys.nextTrack)} / {shortcut(settings.hotkeys.prevTrack)}</div>
           </div>
 
           <div className="settings-list-card">
@@ -1150,6 +1172,7 @@ export const SettingsDrawer: React.FC = () => {
               <div style={{ fontSize: 13.5, fontWeight: 650, letterSpacing: '0.01em' }}>
                 Vinyl 黑胶桌面播放器
               </div>
+              <div className="settings-sub-meta">原作 @imnotkhalil · macOS 移植 @lil-finger</div>
               <div className="settings-sub-meta">
                 {appInfo
                   ? `Electron ${appInfo.electron} · Chromium ${appInfo.chrome}`

@@ -260,6 +260,19 @@ export const App: React.FC = () => {
     void bootstrap()
   }, [bootstrap])
 
+  useEffect(() => {
+    if (!window.vinylAPI?.isMac) return
+    return window.vinylAPI.onLibraryMenu(async (action) => {
+      const state = useAppStore.getState()
+      if (action === 'import' && !(await state.pickAndAddLocalFolder())) return
+      setShowLaunchSplash(false)
+      if (state.showSourceHub) state.closeSourceHub()
+      state.setShowSettings(action === 'settings')
+      if (action === 'search') state.openSearchView()
+      if (action === 'import') await state.setActiveSource('local')
+    })
+  }, [])
+
   // Keep Dynamic Island live lyrics & translation synchronized whenever active
   useEffect(() => {
     if (!isDynamicIslandOpen) return

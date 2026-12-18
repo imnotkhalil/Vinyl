@@ -12,6 +12,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "test": "vitest run",
     "package:dir": "electron-vite build && electron-builder --win --dir",
+    "test:mac": "npm run build && electron tests/macos-smoke.cjs",
+    "package:mac": "npm run build && electron-builder --mac --universal --publish never",
+    "package:mac:arm64": "npm run build && electron-builder --mac --arm64 --publish never",
+    "package:mac:x64": "npm run build && electron-builder --mac --x64 --publish never",
     "package:win": "electron-vite build && electron-builder --win"
   },
   "dependencies": {

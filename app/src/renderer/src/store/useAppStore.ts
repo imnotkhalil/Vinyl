@@ -232,7 +232,7 @@ interface AppState {
   refreshSource: (source: MusicSource) => Promise<void>
   refreshAuthStatuses: () => Promise<void>
   refreshLocalFolders: () => Promise<void>
-  pickAndAddLocalFolder: () => Promise<void>
+  pickAndAddLocalFolder: () => Promise<boolean>
   removeLocalFolder: (path: string) => Promise<void>
   rescanLocalFolders: () => Promise<void>
   createLocalPlaylist: (title: string) => Promise<void>
@@ -1013,7 +1013,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     // First-time launch: present the Audio Source Login Hub immediately when no source is connected yet
-    if (!settings.hasCompletedOnboarding && !hasAnyConnectedSource) {
+    if (!settings.hasCompletedOnboarding && !hasAnyConnectedSource && !window.vinylAPI.isMac) {
       set({
         activeSource: 'qq',
         showSourceHub: true,
@@ -1024,7 +1024,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       return
     }
 
-    if (!settings.hasCompletedOnboarding && hasAnyConnectedSource) {
+    if (!settings.hasCompletedOnboarding && (hasAnyConnectedSource || window.vinylAPI.isMac)) {
       void get().updateSettings({ hasCompletedOnboarding: true })
     }
 
@@ -1288,10 +1288,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   pickAndAddLocalFolder: async () => {
-    if (!window.vinylAPI) return
-    const folders = await window.vinylAPI.pickAndAddLocalFolder()
-    set({ localFolders: folders })
-    await get().refreshSource('local')
+    if (!window.vinylAPI) return false
+    try {
+      const folders = await window.vinylAPI.pickAndAddLocalFolder()
+      if (!folders) return false
+      set({ localFolders: folders })
+      await get().refreshSource('local')
+      return true
+    } catch (error) {
+      get().showToast(error instanceof Error ? error.message : '添加音乐文件夹失败')
+      return false
+    }
   },
 
   removeLocalFolder: async (folderPath: string) => {
@@ -2811,7 +2818,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!window.vinylAPI) return
     const next = await window.vinylAPI.setDesktopLyricsLocked(locked)
     set({ isDesktopLyricsLocked: next })
-    get().showToast(next ? '桌面歌词已锁定鼠标穿透（可从顶栏或托盘解锁）' : '已解锁桌面歌词')
+    get().showToast(next ? (window.vinylAPI.isMac ? '已锁定桌面歌词，可从菜单栏解锁' : '桌面歌词已锁定鼠标穿透（可从顶栏或托盘解锁）') : '已解锁桌面歌词')
   },
 
   updateDesktopLyricsSettings: async (partial: Partial<DesktopLyricsSettings>) => {
