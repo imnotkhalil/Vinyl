@@ -1,5 +1,7 @@
-import { createHash, randomBytes } from 'crypto'
-import { net } from 'electron'
+import { randomBytes } from 'crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
+import { dirname, join } from 'path'
+import { app, net } from 'electron'
 import {
   createBodianApi,
   type BodianApi,
@@ -18,7 +20,9 @@ import type {
   AuthStatus,
   AuthUserProfile,
   ExploreFeed,
+  LyricLine,
   LyricResult,
+  LyricWord,
   Playlist,
   PlaylistMutationResult,
   QrLoginSession,
@@ -46,6 +50,80 @@ function normalizeCover(url?: unknown): string | undefined {
   if (typeof url !== 'string' || !url.trim()) return undefined
   // Keep nested kwcdn.kuwo.cn URLs as-is (their cert doesn't cover multi-level subdomains), upgrade single-level *.kuwo.cn
   return url.trim().replace(/^http:\/\/(?=[\w-]+\.kuwo\.cn\/)/, 'https://')
+}
+
+function loadOrCreateBodianDeviceId(): string {
+  try {
+    const filePath = join(app.getPath('userData'), 'bodian-device-id')
+    if (existsSync(filePath)) {
+      const saved = readFileSync(filePath, 'utf8').trim()
+      if (/^[0-9a-f]{32}$/i.test(saved)) {
+        return saved.toLowerCase()
+      }
+    }
+    const generated = randomBytes(16).toString('hex')
+    mkdirSync(dirname(filePath), { recursive: true })
+    writeFileSync(filePath, generated, 'utf8')
+    return generated
+  } catch {
+    return randomBytes(16).toString('hex')
+  }
+}
+
+/**
+ * Parse Bodian's decoded AWLRC word-by-word text:
+ *   [mm:ss.xxx]<relStartMs,durMs>字<relStartMs,durMs>字...
+ */
+function parseBodianWordByWordLrc(raw: string): LyricLine[] {
+  const lines: LyricLine[] = []
+  const lineTagRe = /^\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\](.*)$/
+  const wordRe = /<(\d+),(\d+)>([^<]*)/g
+
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    const m = lineTagRe.exec(trimmed)
+    if (!m) continue
+    const mins = Number(m[1])
+    const secs = Number(m[2])
+    const fracStr = m[3]
+    let frac = 0
+    if (fracStr) {
+      if (fracStr.length === 1) frac = Number(fracStr) / 10
+      else if (fracStr.length === 2) frac = Number(fracStr) / 100
+      else frac = Number(fracStr.slice(0, 3)) / 1000
+    }
+    const lineTime = mins * 60 + secs + frac
+    const body = m[4] || ''
+
+    wordRe.lastIndex = 0
+    const words: LyricWord[] = []
+    let plain = ''
+    let wm: RegExpExecArray | null
+    while ((wm = wordRe.exec(body)) !== null) {
+      const relStartMs = Number(wm[1])
+      const durMs = Number(wm[2])
+      const text = wm[3] ?? ''
+      if (!text) continue
+      plain += text
+      words.push({
+        time: lineTime + Math.max(0, relStartMs) / 1000,
+        duration: Math.max(0.05, durMs / 1000),
+        text
+      })
+    }
+
+    const cleanText = (plain || body.replace(/<\d+,\d+>/g, '')).trim()
+    if (!cleanText) continue
+    lines.push({
+      time: lineTime,
+      text: cleanText,
+      words: words.length > 0 ? words : undefined
+    })
+  }
+
+  lines.sort((a, b) => a.time - b.time)
+  return lines
 }
 
 function mapQualityToBodian(q: AudioQuality): string {
@@ -106,14 +184,15 @@ export class BodianProvider implements OnlineMusicProvider {
   private sessionCache: BodianSession | null = null
   private sessionRevision = 0
   private playlistSourceMap = new Map<string, number>()
+  private likedPlaylistId: string | null = null
   private likedTrackIds = new Set<string>()
   private activeQrKey: string | null = null
 
   constructor(ctx: ProviderContext) {
     this.ctx = ctx
-    this.deviceId = createHash('md5')
-      .update(`vinyl-bodian-device-${ctx.vault.get('bodian')?.profile?.userId || 'stable-v2'}`)
-      .digest('hex')
+    // Folia parity: deviceId MUST remain stable before login, after login, and across restarts
+    // (never derived from userId, which breaks Bodian's devid/qimei36 session binding).
+    this.deviceId = loadOrCreateBodianDeviceId()
 
     // Restore persisted Bodian session from Vinyl's encrypted CredentialVault
     const restored = this.readSessionFromVault()
@@ -211,13 +290,23 @@ export class BodianProvider implements OnlineMusicProvider {
     if (!this.sessionCache || !cred) {
       return { source: 'bodian', loggedIn: false }
     }
+    // Validate local session identity via bodian-music-api's login_status (Folia parity)
+    const statusRes = await this.api
+      .request<{ id?: string; nickname?: string; avatarUrl?: string } | null>('login_status')
+      .catch(() => null)
+    if (statusRes && !statusRes.ok && statusRes.error.code === 'auth-required') {
+      this.sessionCache = null
+      this.ctx.vault.delete('bodian')
+      return { source: 'bodian', loggedIn: false }
+    }
+    const user = statusRes?.ok && statusRes.data ? statusRes.data : this.sessionCache.user
     return {
       source: 'bodian',
       loggedIn: true,
       profile: {
         userId: this.sessionCache.uid,
-        nickname: this.sessionCache.user.nickname || cred.profile?.nickname || '波点用户',
-        avatarUrl: normalizeCover(this.sessionCache.user.avatarUrl) ?? cred.profile?.avatarUrl
+        nickname: user.nickname || cred.profile?.nickname || '波点用户',
+        avatarUrl: normalizeCover(user.avatarUrl) ?? cred.profile?.avatarUrl
       },
       loginMethod: 'qr',
       updatedAt: cred.updatedAt
@@ -296,6 +385,7 @@ export class BodianProvider implements OnlineMusicProvider {
   async logout(): Promise<void> {
     this.activeQrKey = null
     this.playlistSourceMap.clear()
+    this.likedPlaylistId = null
     this.likedTrackIds.clear()
     await this.api.request('logout').catch(() => {})
     this.sessionCache = null
@@ -303,13 +393,16 @@ export class BodianProvider implements OnlineMusicProvider {
     this.ctx.emitLibraryChanged('bodian')
   }
 
+  private handleAuthError(errorCode?: string): void {
+    if (errorCode === 'auth-required') {
+      this.sessionCache = null
+      this.likedPlaylistId = null
+      this.ctx.vault.delete('bodian')
+    }
+  }
+
   async getPlaylists(): Promise<Playlist[]> {
     if (!this.sessionCache) return []
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const res = await this.api.request<any>('user_playlists', { limit: 100, offset: 0 })
-    if (!res.ok || !res.data) return []
-
-    const data = res.data
     const out: Playlist[] = []
     const seen = new Set<string>()
 
@@ -321,6 +414,7 @@ export class BodianProvider implements OnlineMusicProvider {
       seen.add(id)
       const sourceType = Number(raw.sourceType ?? (isOwned ? 5 : 4))
       this.playlistSourceMap.set(id, sourceType)
+      if (isLiked) this.likedPlaylistId = id
       out.push({
         id,
         source: 'bodian',
@@ -333,53 +427,98 @@ export class BodianProvider implements OnlineMusicProvider {
       })
     }
 
-    if (data.liked?.id) {
-      pushItem(data.liked, true, true)
-    }
-    const ownedList = Array.isArray(data.owned)
-      ? data.owned
-      : Array.isArray(data.owned?.playLists)
-        ? data.owned.playLists
-        : []
-    for (const p of ownedList) pushItem(p, true, false)
+    // Folia parity: follow bodianPagination.nextOffset/hasMore across mixed collect/4/list pages
+    // because collected playlists and albums share one endpoint and intermediate pages may yield 0 playlists.
+    let offset = 0
+    for (let page = 0; page < 15; page++) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const res = await this.api.request<any>('user_playlists', { limit: 100, offset })
+      if (!res.ok) {
+        this.handleAuthError(res.error.code)
+        break
+      }
+      const data = res.data
+      if (!data) break
 
-    const collectedList = Array.isArray(data.collected)
-      ? data.collected
-      : Array.isArray(data.collected?.playLists)
-        ? data.collected.playLists
-        : []
-    for (const p of collectedList) pushItem(p, false, false)
+      if (page === 0) {
+        if (data.liked?.id) {
+          pushItem(data.liked, true, true)
+        }
+        const ownedList = Array.isArray(data.owned)
+          ? data.owned
+          : Array.isArray(data.owned?.playLists)
+            ? data.owned.playLists
+            : []
+        for (const p of ownedList) pushItem(p, true, false)
+      }
+
+      const collectedList = Array.isArray(data.collected)
+        ? data.collected
+        : Array.isArray(data.collected?.playLists)
+          ? data.collected.playLists
+          : []
+      for (const p of collectedList) pushItem(p, false, false)
+
+      const pag = data.collected?.bodianPagination
+      if (!pag?.hasMore || typeof pag.nextOffset !== 'number' || pag.nextOffset <= offset) {
+        break
+      }
+      offset = pag.nextOffset
+    }
 
     return out
   }
 
   async getPlaylistTracks(playlistId: string): Promise<Track[]> {
-    const sourceType = this.playlistSourceMap.get(playlistId) ?? 5
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    let res = await this.api.request<any>('playlist_tracks', {
-      id: playlistId,
-      limit: 100,
-      offset: 0,
-      source: sourceType
-    })
-    if ((!res.ok || !Array.isArray(res.data?.resultList ?? res.data?.list)) && sourceType !== 4) {
-      res = await this.api.request('playlist_tracks', {
+    const isLikedList = Boolean(this.likedPlaylistId && playlistId === this.likedPlaylistId)
+    const primarySource = isLikedList ? 5 : (this.playlistSourceMap.get(playlistId) ?? 5)
+    const localCounts = this.ctx.db.getPlayCountMap('bodian')
+    const tracks: Track[] = []
+    const seen = new Set<string>()
+
+    let sourceType = primarySource
+    let offset = 0
+    for (let page = 0; page < 10; page++) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let res = await this.api.request<any>('playlist_tracks', {
         id: playlistId,
         limit: 100,
-        offset: 0,
-        source: 4
+        offset,
+        source: sourceType
       })
+      if (page === 0 && (!res.ok || !Array.isArray(res.data?.list ?? res.data?.resultList)) && sourceType !== 4) {
+        sourceType = 4
+        res = await this.api.request('playlist_tracks', {
+          id: playlistId,
+          limit: 100,
+          offset,
+          source: 4
+        })
+      }
+      if (!res.ok) {
+        this.handleAuthError(res.error.code)
+        break
+      }
+      if (!res.data) break
+      const list = res.data.list ?? res.data.resultList ?? []
+      if (!Array.isArray(list)) break
+      for (const raw of list) {
+        const t = mapBodianSong(raw)
+        if (seen.has(t.id)) continue
+        seen.add(t.id)
+        t.playCount = localCounts.get(t.id) ?? 0
+        t.liked = isLikedList || this.likedTrackIds.has(t.id)
+        if (isLikedList) this.likedTrackIds.add(t.id)
+        tracks.push(t)
+      }
+      const pag = res.data.bodianPagination
+      if (!pag?.hasMore || typeof pag.nextOffset !== 'number' || pag.nextOffset <= offset) {
+        break
+      }
+      offset = pag.nextOffset
     }
-    if (!res.ok || !res.data) return []
-    const list = res.data.resultList ?? res.data.list ?? []
-    if (!Array.isArray(list)) return []
-    const localCounts = this.ctx.db.getPlayCountMap('bodian')
-    return list.map((raw) => {
-      const t = mapBodianSong(raw)
-      t.playCount = localCounts.get(t.id) ?? 0
-      t.liked = this.likedTrackIds.has(t.id)
-      return t
-    })
+
+    return tracks
   }
 
   async getAlbumShelf(): Promise<AlbumShelfResult> {
@@ -393,48 +532,92 @@ export class BodianProvider implements OnlineMusicProvider {
       }
     }
 
-    const [albumsRes, likedRes] = await Promise.all([
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      this.api.request<any>('user_albums', { limit: 100, offset: 0 }).catch(() => null),
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      this.api.request<any>('liked_songs', { limit: 100, offset: 0 }).catch(() => null)
+    // Folia parity: paginate both user_albums (mixed collect/4/list endpoint!) and liked_songs via bodianPagination
+    const fetchAllCollectedAlbums = async (): Promise<Album[]> => {
+      const albums: Album[] = []
+      const seen = new Set<string>()
+      let offset = 0
+      for (let page = 0; page < 15; page++) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const res = await this.api.request<any>('user_albums', { limit: 100, offset }).catch(() => null)
+        if (!res) break
+        if (!res.ok) {
+          this.handleAuthError(res.error.code)
+          break
+        }
+        const rawAlbums = Array.isArray(res.data?.albumList)
+          ? res.data.albumList
+          : Array.isArray(res.data)
+            ? res.data
+            : []
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        for (const al of rawAlbums as any[]) {
+          const id = String(al.albumId ?? al.id ?? '')
+          if (!id || seen.has(id)) continue
+          seen.add(id)
+          albums.push({
+            id,
+            source: 'bodian' as const,
+            title: String(al.name ?? '未知专辑'),
+            artist: Array.isArray(al.artists)
+              ? al.artists.map((a: { name?: string }) => String(a?.name ?? '')).filter(Boolean).join(' / ')
+              : String(al.artist ?? '未知艺术家'),
+            coverUrl: normalizeCover(al.pic),
+            year: al.showtime ? Number.parseInt(String(al.showtime).slice(0, 4), 10) || undefined : undefined,
+            trackCount: Number(al.musicCount ?? al.musicCnt ?? 0),
+            totalPlayCount: 0,
+            collectedTrackCount: Number(al.musicCount ?? al.musicCnt ?? 0),
+            isExplicitlyCollected: true
+          })
+        }
+        const pag = res.data?.bodianPagination
+        if (!pag?.hasMore || typeof pag.nextOffset !== 'number' || pag.nextOffset <= offset) {
+          break
+        }
+        offset = pag.nextOffset
+      }
+      return albums
+    }
+
+    const localCounts = this.ctx.db.getPlayCountMap('bodian')
+    const fetchAllLikedSongs = async (): Promise<Track[]> => {
+      const tracks: Track[] = []
+      const seen = new Set<string>()
+      let offset = 0
+      for (let page = 0; page < 10; page++) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const res = await this.api.request<any>('liked_songs', { limit: 100, offset }).catch(() => null)
+        if (!res) break
+        if (!res.ok) {
+          this.handleAuthError(res.error.code)
+          break
+        }
+        const rawLiked = Array.isArray(res.data?.list) ? res.data.list : []
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        for (const raw of rawLiked as any[]) {
+          const t = mapBodianSong(raw)
+          if (seen.has(t.id)) continue
+          seen.add(t.id)
+          t.liked = true
+          t.playCount = localCounts.get(t.id) ?? 0
+          tracks.push(t)
+        }
+        const pag = res.data?.bodianPagination
+        if (!pag?.hasMore || typeof pag.nextOffset !== 'number' || pag.nextOffset <= offset) {
+          break
+        }
+        offset = pag.nextOffset
+      }
+      return tracks
+    }
+
+    const [collectedAlbums, likedTracks] = await Promise.all([
+      fetchAllCollectedAlbums(),
+      fetchAllLikedSongs()
     ])
 
-    const rawAlbums = albumsRes?.ok
-      ? Array.isArray(albumsRes.data?.albumList)
-        ? albumsRes.data.albumList
-        : Array.isArray(albumsRes.data)
-          ? albumsRes.data
-          : []
-      : []
-
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const collectedAlbums: Album[] = rawAlbums.map((al: any) => ({
-      id: String(al.albumId ?? al.id),
-      source: 'bodian' as const,
-      title: String(al.name ?? '未知专辑'),
-      artist: Array.isArray(al.artists)
-        ? al.artists.map((a: { name?: string }) => String(a?.name ?? '')).filter(Boolean).join(' / ')
-        : String(al.artist ?? '未知艺术家'),
-      coverUrl: normalizeCover(al.pic),
-      year: al.showtime ? Number.parseInt(String(al.showtime).slice(0, 4), 10) || undefined : undefined,
-      trackCount: Number(al.musicCount ?? al.musicCnt ?? 0),
-      totalPlayCount: 0,
-      collectedTrackCount: Number(al.musicCount ?? al.musicCnt ?? 0),
-      isExplicitlyCollected: true
-    }))
-
-    const rawLiked = likedRes?.ok && Array.isArray(likedRes.data?.list) ? likedRes.data.list : []
-    const localCounts = this.ctx.db.getPlayCountMap('bodian')
     this.likedTrackIds.clear()
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const likedTracks: Track[] = rawLiked.map((raw: any) => {
-      const t = mapBodianSong(raw)
-      t.liked = true
-      t.playCount = localCounts.get(t.id) ?? 0
-      this.likedTrackIds.add(t.id)
-      return t
-    })
+    for (const t of likedTracks) this.likedTrackIds.add(t.id)
 
     return buildRankedAlbumShelf({
       source: 'bodian',
@@ -445,15 +628,31 @@ export class BodianProvider implements OnlineMusicProvider {
   }
 
   async getAlbumDetail(albumId: string, hintAlbum?: Album): Promise<Album | null> {
-    const [detailRes, tracksRes] = await Promise.all([
+    const fetchAllAlbumTracks = async (): Promise<unknown[]> => {
+      const collected: unknown[] = []
+      let offset = 0
+      for (let page = 0; page < 5; page++) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const res = await this.api.request<any>('album_tracks', { id: albumId, limit: 100, offset }).catch(() => null)
+        if (!res?.ok || !res.data) break
+        const batch = res.data.resultList ?? res.data.list ?? []
+        if (Array.isArray(batch)) collected.push(...batch)
+        const pag = res.data.bodianPagination
+        if (!pag?.hasMore || typeof pag.nextOffset !== 'number' || pag.nextOffset <= offset) {
+          break
+        }
+        offset = pag.nextOffset
+      }
+      return collected
+    }
+
+    const [detailRes, rawList] = await Promise.all([
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       this.api.request<any>('album_detail', { id: albumId }).catch(() => null),
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      this.api.request<any>('album_tracks', { id: albumId, limit: 100, offset: 0 }).catch(() => null)
+      fetchAllAlbumTracks()
     ])
     const info = detailRes?.ok ? detailRes.data?.albumInfo ?? detailRes.data : null
-    const rawList = tracksRes?.ok ? tracksRes.data?.resultList ?? tracksRes.data?.list ?? [] : []
-    if (!info && (!Array.isArray(rawList) || rawList.length === 0)) {
+    if (!info && rawList.length === 0) {
       return hintAlbum ?? null
     }
     const base: Partial<Album> = {
@@ -572,11 +771,21 @@ export class BodianProvider implements OnlineMusicProvider {
 
   async getLyrics(track: Track): Promise<LyricResult> {
     try {
-      const res = await this.api.request('lyrics', { id: track.id })
-      if (res.ok && res.data?.mainText) {
-        const parsed = parseLrc(res.data.mainText)
-        if (parsed.length > 0) {
-          return { lines: parsed, raw: res.data.mainText, source: 'online' }
+      const res = await this.api.request<{ mainText?: string; wordByWordText?: string | null }>('lyrics', {
+        id: track.id
+      })
+      if (res.ok && res.data) {
+        if (res.data.wordByWordText) {
+          const verbatim = parseBodianWordByWordLrc(res.data.wordByWordText)
+          if (verbatim.length > 0) {
+            return { lines: verbatim, raw: res.data.wordByWordText, source: 'online' }
+          }
+        }
+        if (res.data.mainText) {
+          const parsed = parseLrc(res.data.mainText)
+          if (parsed.length > 0) {
+            return { lines: parsed, raw: res.data.mainText, source: 'online' }
+          }
         }
       }
     } catch {

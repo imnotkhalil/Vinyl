@@ -482,6 +482,28 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
   const [reelOffsetY, setReelOffsetY] = useState<number>(0)
   const [reelAnimated, setReelAnimated] = useState<boolean>(false)
 
+  // Mouse-wheel manual lyric browsing state (auto-returns to active lyric after 3.2s idle)
+  const [manualScrollY, setManualScrollY] = useState<number | null>(null)
+  const [wheelFocusIdx, setWheelFocusIdx] = useState<number | null>(null)
+  const manualScrollYRef = useRef<number | null>(null)
+  const wheelReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const clearManualScroll = () => {
+    if (wheelReturnTimerRef.current) {
+      clearTimeout(wheelReturnTimerRef.current)
+      wheelReturnTimerRef.current = null
+    }
+    manualScrollYRef.current = null
+    setManualScrollY(null)
+    setWheelFocusIdx(null)
+  }
+
+  useEffect(() => {
+    return () => {
+      if (wheelReturnTimerRef.current) clearTimeout(wheelReturnTimerRef.current)
+    }
+  }, [])
+
   const fallbackTokens = useMemo(
     () => (activeLine && !activeLine.words?.length ? buildKaraokeTokens(activeLine.text) : []),
     [activeLine]
@@ -503,9 +525,15 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
   }
 
   useLayoutEffect(() => {
-    if (showLinerNotes || lines.length === 0) return
+    if (showLinerNotes || lines.length === 0) {
+      clearManualScroll()
+      return
+    }
     const trackKey = track ? `${track.source}:${track.id}` : null
     const isNewTrack = lastTrackIdRef.current !== trackKey
+    if (isNewTrack) {
+      clearManualScroll()
+    }
     const shouldAnimate = !isNewTrack && lastCenteredIdxRef.current >= 0
     lastTrackIdRef.current = trackKey
     lastCenteredIdxRef.current = resolvedIdx
@@ -524,6 +552,52 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resolvedIdx, lines.length, showLinerNotes])
 
+  const handleCinemaWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (showLinerNotes || lines.length <= 1) return
+    const vp = viewportRef.current
+    const firstEl = lineRefs.current[0]
+    const lastEl = lineRefs.current[lines.length - 1]
+    if (!vp || !firstEl || !lastEl) return
+    if (Math.abs(e.deltaY) < 0.5) return
+
+    e.stopPropagation()
+
+    const vpHalf = vp.clientHeight / 2
+    const maxY = vpHalf - (firstEl.offsetTop + firstEl.offsetHeight / 2)
+    const minY = vpHalf - (lastEl.offsetTop + lastEl.offsetHeight / 2)
+    const currentY = manualScrollYRef.current ?? reelOffsetY
+    const rawNext = currentY - e.deltaY * 0.92
+    const clampedY = Math.max(Math.min(minY, maxY), Math.min(Math.max(minY, maxY), rawNext))
+
+    manualScrollYRef.current = clampedY
+    setManualScrollY(clampedY)
+
+    // Find which lyric line is closest to viewport center for crisp optical focus
+    const centerInReel = vpHalf - clampedY
+    let nearest = resolvedIdx
+    let minDist = Number.POSITIVE_INFINITY
+    for (let i = 0; i < lines.length; i += 1) {
+      const el = lineRefs.current[i]
+      if (!el) continue
+      const mid = el.offsetTop + el.offsetHeight / 2
+      const d = Math.abs(mid - centerInReel)
+      if (d < minDist) {
+        minDist = d
+        nearest = i
+      }
+    }
+    setWheelFocusIdx(nearest)
+
+    if (wheelReturnTimerRef.current) clearTimeout(wheelReturnTimerRef.current)
+    wheelReturnTimerRef.current = setTimeout(() => {
+      manualScrollYRef.current = null
+      setManualScrollY(null)
+      setWheelFocusIdx(null)
+      setReelAnimated(true)
+      wheelReturnTimerRef.current = null
+    }, 3200)
+  }
+
   if (showLinerNotes) {
     return (
       <div className="cinema-liner-overlay">
@@ -538,11 +612,16 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
     )
   }
 
+  const isWheelBrowsing = manualScrollY !== null
+  const displayOffsetY = manualScrollY ?? reelOffsetY
+  const focusCenterIdx = isWheelBrowsing && wheelFocusIdx !== null ? wheelFocusIdx : resolvedIdx
+
   return (
     <div
       className="cinema-stage"
       onMouseEnter={() => setHoverSeek(true)}
       onMouseLeave={() => setHoverSeek(false)}
+      onWheel={handleCinemaWheel}
     >
       {/* Top Cinema Editorial Slate */}
       <div className={`cinema-header-bar ${barsHidden ? 'is-cinema-hidden' : ''}`}>
@@ -578,26 +657,33 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
         ) : (
           <div
             ref={reelRef}
-            className={`cinema-lyrics-reel ${reelAnimated ? 'is-animated' : ''}`}
-            style={{ transform: `translate3d(0, ${reelOffsetY.toFixed(1)}px, 0)` }}
+            className={`cinema-lyrics-reel ${
+              isWheelBrowsing ? 'is-wheel-scrolling is-browsing' : reelAnimated ? 'is-animated' : ''
+            }`}
+            style={{ transform: `translate3d(0, ${displayOffsetY.toFixed(1)}px, 0)` }}
           >
             {lines.map((line, idx) => {
-              const dist = idx - resolvedIdx
+              const dist = idx - focusCenterIdx
               const absDist = Math.abs(dist)
               const isActive = idx === resolvedIdx
+              const isWheelFocused = isWheelBrowsing && idx === focusCenterIdx
               const stateClass = isActive
                 ? 'is-active'
-                : absDist === 1
-                  ? dist < 0
-                    ? 'is-prev'
-                    : 'is-next'
-                  : 'is-far'
+                : isWheelFocused
+                  ? 'is-wheel-focus'
+                  : absDist === 1
+                    ? dist < 0
+                      ? 'is-prev'
+                      : 'is-next'
+                    : 'is-far'
               // Staggered elastic drag lag: active pulls first, trailing lines follow like a physical silk ribbon
-              const dragDelayMs = isActive
+              const dragDelayMs = isWheelBrowsing
                 ? 0
-                : dist < 0
-                  ? Math.min(3, absDist) * 32
-                  : Math.min(4, absDist) * 52
+                : isActive
+                  ? 0
+                  : dist < 0
+                    ? Math.min(3, absDist) * 32
+                    : Math.min(4, absDist) * 52
 
               return (
                 <button
@@ -607,14 +693,17 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
                   }}
                   type="button"
                   className={`cinema-reel-line ${stateClass} ${
-                    !isActive && hoverSeek ? 'is-interactive' : ''
+                    !isActive && (hoverSeek || isWheelBrowsing) ? 'is-interactive' : ''
                   }`}
                   style={
                     {
                       '--cinema-drag-delay': `${dragDelayMs}ms`
                     } as React.CSSProperties
                   }
-                  onClick={() => onSeek(line.time)}
+                  onClick={() => {
+                    clearManualScroll()
+                    onSeek(line.time)
+                  }}
                 >
                   {isActive ? (
                     <>
@@ -639,9 +728,11 @@ export const CinemaLyricsStage: React.FC<CinemaLyricsStageProps> = ({
                   ) : (
                     <>
                       <div className="cinema-neighbor-main">{line.text}</div>
-                      {showTranslation && line.translation && absDist <= 1 && (
-                        <div className="cinema-neighbor-trans">{line.translation}</div>
-                      )}
+                      {showTranslation &&
+                        line.translation &&
+                        (absDist <= 1 || (isWheelBrowsing && absDist <= 2)) && (
+                          <div className="cinema-neighbor-trans">{line.translation}</div>
+                        )}
                     </>
                   )}
                 </button>

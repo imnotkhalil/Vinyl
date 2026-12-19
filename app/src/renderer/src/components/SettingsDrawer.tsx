@@ -419,20 +419,20 @@ export const SettingsDrawer: React.FC = () => {
           })()}
         </section>
 
-        {/* 4.45 Album / Playlist Detail Play Auto-Jump Behavior */}
+        {/* 4.45 Album / Playlist Detail & Search Play Auto-Jump Behavior */}
         <section>
           {(() => {
             const autoOpen = settings.detailPlayAutoOpenPlayer !== false
             const jumpOptions = [
               { id: true, label: '直接跳转播放界面' },
-              { id: false, label: '留在当前选歌界面' }
+              { id: false, label: '留在当前界面' }
             ] as const
             return (
               <>
                 <div className="settings-section-head">
-                  <h4 className="settings-section-title">选歌界面点击播放跳转</h4>
+                  <h4 className="settings-section-title">选歌与搜索点击播放跳转</h4>
                   <span className="settings-pill-badge">
-                    {autoOpen ? '自动进入播放页' : '保持在选歌页'}
+                    {autoOpen ? '自动进入播放页' : '保持在当前页'}
                   </span>
                 </div>
                 <div className="btn-mat-panel">
@@ -1180,7 +1180,7 @@ export const SettingsDrawer: React.FC = () => {
               </div>
             </div>
             <span className="settings-version-pill">
-              v{appInfo?.version ?? '1.4.3'}
+              v{appInfo?.version ?? '1.4.4'}
             </span>
           </div>
         </section>

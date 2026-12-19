@@ -4,10 +4,12 @@ export interface ProxiedStreamEntry {
   url: string
   headers: Record<string, string>
   mimeType: string
+  buffer?: Buffer
   createdAt: number
 }
 
 const MAX_ENTRIES = 120
+const MAX_BUFFER_ENTRIES = 3
 
 export function sniffAudioMime(bytes: Uint8Array, fallbackMime = 'audio/mpeg'): string {
   if (bytes.length >= 4) {
@@ -97,6 +99,28 @@ class StreamProxyRegistry {
       const oldestKey = this.entries.keys().next().value
       if (oldestKey) this.entries.delete(oldestKey)
     }
+    return `vinyl-local://stream/${token}`
+  }
+
+  registerBuffer(buffer: Buffer, mimeType: string): string {
+    // Keep at most MAX_BUFFER_ENTRIES decrypted buffers in RAM to keep memory footprint low
+    const bufferKeys: string[] = []
+    for (const [k, v] of this.entries.entries()) {
+      if (v.buffer) bufferKeys.push(k)
+    }
+    while (bufferKeys.length >= MAX_BUFFER_ENTRIES) {
+      const oldest = bufferKeys.shift()
+      if (oldest) this.entries.delete(oldest)
+    }
+
+    const token = randomBytes(12).toString('hex')
+    this.entries.set(token, {
+      url: '',
+      headers: {},
+      mimeType,
+      buffer,
+      createdAt: Date.now()
+    })
     return `vinyl-local://stream/${token}`
   }
 

@@ -12,6 +12,10 @@ const { spawnSync } = require('child_process')
 exports.default = async function afterSign(context) {
   const { appOutDir, electronPlatformName } = context
   if (electronPlatformName !== 'win32' && electronPlatformName !== 'darwin') return
+  if (process.env.VINYL_ENABLE_VMP !== '1') {
+    console.log('[VMP] Skipped (Apple Music uses native WebView2 companion; set VINYL_ENABLE_VMP=1 to run EVS VMP signing).')
+    return
+  }
 
   const evsBin = join(
     homedir(),

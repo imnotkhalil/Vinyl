@@ -149,6 +149,43 @@ export function mountLocalStreamProtocol(db: VinylDatabase, cache: DiskCache): v
         if (!entry) {
           return new Response('Stream expired', { status: 404 })
         }
+
+        if (entry.buffer) {
+          const totalSize = entry.buffer.length
+          const rangeHeader = request.headers.get('range')
+          if (rangeHeader) {
+            const match = /bytes=(\d*)-(\d*)/.exec(rangeHeader)
+            const start = match?.[1] ? parseInt(match[1], 10) : 0
+            const end = match?.[2] ? Math.min(parseInt(match[2], 10), totalSize - 1) : totalSize - 1
+            if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= totalSize) {
+              return new Response(null, {
+                status: 416,
+                headers: { 'Content-Range': `bytes */${totalSize}` }
+              })
+            }
+            const slice = entry.buffer.subarray(start, end + 1)
+            return new Response(request.method === 'HEAD' ? null : new Uint8Array(slice), {
+              status: 206,
+              headers: {
+                'Content-Type': entry.mimeType,
+                'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+                'Content-Length': String(slice.length),
+                'Accept-Ranges': 'bytes',
+                'Access-Control-Allow-Origin': '*'
+              }
+            })
+          }
+          return new Response(request.method === 'HEAD' ? null : new Uint8Array(entry.buffer), {
+            status: 200,
+            headers: {
+              'Content-Type': entry.mimeType,
+              'Content-Length': String(totalSize),
+              'Accept-Ranges': 'bytes',
+              'Access-Control-Allow-Origin': '*'
+            }
+          })
+        }
+
         const upstreamHeaders: Record<string, string> = { ...entry.headers }
         const range = request.headers.get('range')
         if (range) upstreamHeaders['Range'] = range

@@ -160,6 +160,7 @@ export const App: React.FC = () => {
     outgoingUpperSlot: 'detail' | 'player' | 'artist' | null
     outgoingUpperRole: 'under' | 'exiting' | null
     noEnterSlot: 'detail' | 'player' | 'artist' | null
+    artistEnterGen: number
   }>({
     lastView: activeView,
     exitingToShelf: null,
@@ -167,7 +168,8 @@ export const App: React.FC = () => {
     exitingToSearch: null,
     outgoingUpperSlot: null,
     outgoingUpperRole: null,
-    noEnterSlot: null
+    noEnterSlot: null,
+    artistEnterGen: 0
   })
 
   if (transitionState.lastView !== activeView) {
@@ -204,6 +206,10 @@ export const App: React.FC = () => {
         : nextSlot !== null && nextSlot === transitionState.noEnterSlot
           ? transitionState.noEnterSlot
           : null
+    const nextArtistEnterGen =
+      activeView === 'artistDetail' && prev !== 'artistDetail' && nextNoEnterSlot !== 'artist'
+        ? transitionState.artistEnterGen + 1
+        : transitionState.artistEnterGen
     setTransitionState({
       lastView: activeView,
       exitingToShelf: nextExitShelf,
@@ -211,7 +217,8 @@ export const App: React.FC = () => {
       exitingToSearch: nextExitSearch,
       outgoingUpperSlot: nextOutgoingUpperSlot,
       outgoingUpperRole: nextOutgoingUpperRole,
-      noEnterSlot: nextNoEnterSlot
+      noEnterSlot: nextNoEnterSlot,
+      artistEnterGen: nextArtistEnterGen
     })
   }
 
@@ -221,7 +228,8 @@ export const App: React.FC = () => {
     exitingToSearch,
     outgoingUpperSlot,
     outgoingUpperRole,
-    noEnterSlot
+    noEnterSlot,
+    artistEnterGen
   } = transitionState
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -366,7 +374,8 @@ export const App: React.FC = () => {
     exitingToSearch !== null ||
     ((activeView === 'albumDetail' ||
       activeView === 'playlistDetail' ||
-      activeView === 'artistDetail') &&
+      activeView === 'artistDetail' ||
+      activeView === 'player') &&
       (previousView === 'search' || viewStack.includes('search')))
 
   const collageUnderDetail =
@@ -529,7 +538,7 @@ export const App: React.FC = () => {
               className={artistSlotState.className}
               aria-hidden={artistSlotState.hidden}
             >
-              <ArtistDetail />
+              <ArtistDetail key={`artist-enter-${artistEnterGen}`} />
             </div>
           )}
         </main>

@@ -1,9 +1,40 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Disc3, Music2, Play, Search, X } from 'lucide-react'
-import type { MusicSource } from '../../../shared/types'
+import type { MusicSource, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
 import { CoverArt } from './CoverArt'
+
+function splitSearchArtists(
+  artistText: string,
+  singerMids?: string
+): Array<{ name: string; mid?: string }> {
+  const midMap = new Map<string, string>()
+  if (singerMids) {
+    for (const pair of singerMids.split('|')) {
+      const idx = pair.lastIndexOf(':')
+      if (idx > 0) {
+        const n = pair.slice(0, idx).trim()
+        const m = pair.slice(idx + 1).trim()
+        if (n && m) midMap.set(n.toLowerCase(), m)
+      }
+    }
+  }
+  const parts = (artistText || '')
+    .split(/\s*(?:\/|&|、|,|，|feat\.?|ft\.?)\s*/i)
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (parts.length === 0) return []
+  return parts.map((name) => ({ name, mid: midMap.get(name.toLowerCase()) }))
+}
+
+function getTrackArtists(track: Track): Array<{ name: string; mid?: string }> {
+  const list = splitSearchArtists(track.artist, track.extra?.singerMids)
+  if (list.length === 1 && !list[0].mid && track.extra?.artistId) {
+    list[0].mid = track.extra.artistId
+  }
+  return list
+}
 
 const SOURCE_LABELS: Record<MusicSource, string> = {
   local: '本地音乐',
@@ -34,8 +65,10 @@ export const SearchOverlay: React.FC = () => {
 
   const runSearch = useAppStore((s) => s.runSearch)
   const openAlbum = useAppStore((s) => s.openAlbum)
+  const openArtist = useAppStore((s) => s.openArtist)
   const playTrackList = useAppStore((s) => s.playTrackList)
   const goBack = useAppStore((s) => s.goBack)
+  const detailAutoOpenPlayer = useAppStore((s) => s.settings.detailPlayAutoOpenPlayer !== false)
 
   const [input, setInput] = useState(searchKeyword)
   const [tab, setTab] = useState<SearchTab>('tracks')
@@ -49,9 +82,10 @@ export const SearchOverlay: React.FC = () => {
     inputRef.current?.focus({ preventScroll: true })
   }, [activeSource])
 
-  // Keyboard Tab shortcut to smoothly cycle between Tracks & Albums
+  // Keyboard Tab shortcut to smoothly cycle between Tracks & Albums (only while Search is top-most)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (useAppStore.getState().activeView !== 'search') return
       if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
         setTab((cur) => (cur === 'tracks' ? 'albums' : 'tracks'))
@@ -193,35 +227,69 @@ export const SearchOverlay: React.FC = () => {
                     <div className="vsearch-empty-pane">未找到相关单曲</div>
                   ) : (
                     <div className="vsearch-track-list">
-                      {tracks.map((track, idx) => (
-                        <button
-                          key={`${track.id}-${idx}`}
-                          className="vsearch-track-row"
-                          onClick={() => void playTrackList(tracks, idx, true)}
-                        >
-                          <span className="vsearch-track-num">
-                            {String(idx + 1).padStart(2, '0')}
-                          </span>
-                          <div className="vsearch-track-cover">
-                            <CoverArt src={track.coverUrl} alt={track.title} thumb />
-                            <div className="vsearch-track-play">
-                              <Play size={14} fill="currentColor" style={{ marginLeft: 1 }} />
+                      {tracks.map((track, idx) => {
+                        const trackArtists = getTrackArtists(track)
+                        return (
+                          <div
+                            key={`${track.id}-${idx}`}
+                            role="button"
+                            tabIndex={0}
+                            className="vsearch-track-row"
+                            onClick={() => void playTrackList(tracks, idx, detailAutoOpenPlayer)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                void playTrackList(tracks, idx, detailAutoOpenPlayer)
+                              }
+                            }}
+                          >
+                            <span className="vsearch-track-num">
+                              {String(idx + 1).padStart(2, '0')}
+                            </span>
+                            <div className="vsearch-track-cover">
+                              <CoverArt src={track.coverUrl} alt={track.title} thumb />
+                              <div className="vsearch-track-play">
+                                <Play size={14} fill="currentColor" style={{ marginLeft: 1 }} />
+                              </div>
                             </div>
-                          </div>
-                          <div className="vsearch-track-info">
-                            <div className="vsearch-track-title">{track.title}</div>
-                            <div className="vsearch-track-sub">
-                              <span>{track.artist}</span>
-                              {track.albumTitle && (
-                                <span className="vsearch-album-pill">{track.albumTitle}</span>
-                              )}
+                            <div className="vsearch-track-info">
+                              <div className="vsearch-track-title">{track.title}</div>
+                              <div className="vsearch-track-sub">
+                                <span className="vsearch-artist-wrap">
+                                  {trackArtists.length > 0 ? (
+                                    trackArtists.map((art, aIdx) => (
+                                      <React.Fragment key={`${art.name}-${aIdx}`}>
+                                        <button
+                                          type="button"
+                                          className="vsearch-artist-link"
+                                          onClick={(e) => {
+                                            e.stopPropagation()
+                                            void openArtist(track.source, art.name, art.mid, palette)
+                                          }}
+                                          title={`查看歌手 ${art.name}`}
+                                        >
+                                          {art.name}
+                                        </button>
+                                        {aIdx < trackArtists.length - 1 && (
+                                          <span className="vsearch-artist-sep"> / </span>
+                                        )}
+                                      </React.Fragment>
+                                    ))
+                                  ) : (
+                                    <span>{track.artist}</span>
+                                  )}
+                                </span>
+                                {track.albumTitle && (
+                                  <span className="vsearch-album-pill">{track.albumTitle}</span>
+                                )}
+                              </div>
                             </div>
+                            <span className="vsearch-track-dur">
+                              {formatDuration(track.duration)}
+                            </span>
                           </div>
-                          <span className="vsearch-track-dur">
-                            {formatDuration(track.duration)}
-                          </span>
-                        </button>
-                      ))}
+                        )
+                      })}
                     </div>
                   )}
                 </div>
@@ -232,25 +300,59 @@ export const SearchOverlay: React.FC = () => {
                     <div className="vsearch-empty-pane">未找到相关专辑</div>
                   ) : (
                     <div className="vsearch-album-grid">
-                      {albums.map((album, idx) => (
-                        <button
-                          key={`${album.id}-${idx}`}
-                          className="vsearch-album-card"
-                          onClick={() => void openAlbum(album)}
-                        >
-                          <div className="vsearch-album-sleeve-wrap">
-                            <div className="vsearch-album-vinyl-peek" aria-hidden="true" />
-                            <div className="vsearch-album-cover">
-                              <CoverArt src={album.coverUrl} alt={album.title} thumb />
+                      {albums.map((album, idx) => {
+                        const albumArtists = splitSearchArtists(album.artist)
+                        return (
+                          <div
+                            key={`${album.id}-${idx}`}
+                            role="button"
+                            tabIndex={0}
+                            className="vsearch-album-card"
+                            onClick={() => void openAlbum(album)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault()
+                                void openAlbum(album)
+                              }
+                            }}
+                          >
+                            <div className="vsearch-album-sleeve-wrap">
+                              <div className="vsearch-album-vinyl-peek" aria-hidden="true" />
+                              <div className="vsearch-album-cover">
+                                <CoverArt src={album.coverUrl} alt={album.title} thumb />
+                              </div>
+                            </div>
+                            <div className="vsearch-album-title">{album.title}</div>
+                            <div className="vsearch-album-sub">
+                              <span className="vsearch-artist-wrap">
+                                {albumArtists.length > 0 ? (
+                                  albumArtists.map((art, aIdx) => (
+                                    <React.Fragment key={`${art.name}-${aIdx}`}>
+                                      <button
+                                        type="button"
+                                        className="vsearch-artist-link"
+                                        onClick={(e) => {
+                                          e.stopPropagation()
+                                          void openArtist(album.source, art.name, undefined, palette)
+                                        }}
+                                        title={`查看歌手 ${art.name}`}
+                                      >
+                                        {art.name}
+                                      </button>
+                                      {aIdx < albumArtists.length - 1 && (
+                                        <span className="vsearch-artist-sep"> / </span>
+                                      )}
+                                    </React.Fragment>
+                                  ))
+                                ) : (
+                                  <span>{album.artist}</span>
+                                )}
+                              </span>
+                              {album.year ? <span>· {album.year}</span> : null}
                             </div>
                           </div>
-                          <div className="vsearch-album-title">{album.title}</div>
-                          <div className="vsearch-album-sub">
-                            <span>{album.artist}</span>
-                            {album.year ? <span>· {album.year}</span> : null}
-                          </div>
-                        </button>
-                      ))}
+                        )
+                      })}
                     </div>
                   )}
                 </div>

@@ -236,6 +236,12 @@ export class AppleMusicProvider implements OnlineMusicProvider {
   private readonly companion: AppleMusicCompanion | null
   private storefront = 'cn'
   private storefrontResolved = false
+  private exploreCandidatePool: Track[] = []
+  private exploreCollectedKeys = new Set<string>()
+  private exploreCollectedIds = new Set<string>()
+  private exploreSeedArtists: string[] = []
+  private exploreSeedGenres: string[] = []
+  private explorePoolUpdatedAt = 0
 
   constructor(ctx: ProviderContext, companion?: AppleMusicCompanion | null) {
     this.ctx = ctx
@@ -497,7 +503,23 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     const localCounts = this.ctx.db.getPlayCountMap('apple')
 
     if (playlistId === 'am-library-songs') {
-      const PAGE_SIZE = 100
+      // Support official catalog playlists (e.g. from Explore recommendations: `pl.xxx`)
+    if (playlistId.startsWith('pl.')) {
+      const sf = await this.ensureStorefront()
+      const json = await this.ampGet(
+        `/v1/catalog/${sf}/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100`,
+        false
+      )
+      const data = Array.isArray(json?.data) ? json.data : []
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return (data as any[]).map((raw) => {
+        const t = mapAppleTrack(raw)
+        t.playCount = localCounts.get(t.id) ?? 0
+        return t
+      })
+    }
+
+    const PAGE_SIZE = 100
       const MAX_PAGES = 10
       const allTracks: Track[] = []
       for (let page = 0; page < MAX_PAGES; page++) {
@@ -516,6 +538,22 @@ export class AppleMusicProvider implements OnlineMusicProvider {
         if (data.length < PAGE_SIZE || !json?.next) break
       }
       return allTracks
+    }
+
+    // Support official catalog playlists (e.g. from Explore recommendations: `pl.xxx`)
+    if (playlistId.startsWith('pl.')) {
+      const sf = await this.ensureStorefront()
+      const json = await this.ampGet(
+        `/v1/catalog/${sf}/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100`,
+        false
+      )
+      const data = Array.isArray(json?.data) ? json.data : []
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      return (data as any[]).map((raw) => {
+        const t = mapAppleTrack(raw)
+        t.playCount = localCounts.get(t.id) ?? 0
+        return t
+      })
     }
 
     const PAGE_SIZE = 100
@@ -541,29 +579,42 @@ export class AppleMusicProvider implements OnlineMusicProvider {
 
   async getAlbumShelf(): Promise<AlbumShelfResult> {
     const [albumsJson, songsJson] = await Promise.all([
-      this.ampGet('/v1/me/library/albums?limit=100', true),
+      this.ampGet('/v1/me/library/albums?limit=100&include=catalog', true),
       this.ampGet('/v1/me/library/songs?limit=100&include=catalog', true)
     ])
     const albumData = Array.isArray(albumsJson?.data) ? albumsJson.data : []
     const collectedAlbums: Album[] = albumData.map(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (al: any) => ({
-        id: String(al.id),
-        source: 'apple' as const,
-        title: String(al.attributes?.name ?? '未知专辑'),
-        artist: String(al.attributes?.artistName ?? '未知艺术家'),
-        coverUrl: formatAppleArtwork(al.attributes?.artwork?.url, 800),
-        year: al.attributes?.releaseDate
-          ? Number.parseInt(String(al.attributes.releaseDate).slice(0, 4), 10) || undefined
-          : undefined,
-        genre: Array.isArray(al.attributes?.genreNames)
-          ? String(al.attributes.genreNames[0] ?? '')
-          : undefined,
-        trackCount: Number(al.attributes?.trackCount ?? 0),
-        totalPlayCount: 0,
-        collectedTrackCount: Number(al.attributes?.trackCount ?? 0),
-        isExplicitlyCollected: true
-      })
+      (al: any) => {
+        const catalogRel = al.relationships?.catalog?.data?.[0]
+        const catalogAttr = catalogRel?.attributes ?? {}
+        const catalogAlbumId = catalogRel?.id ? String(catalogRel.id) : ''
+        const totalTracks = Number(catalogAttr.trackCount ?? al.attributes?.trackCount ?? 0)
+        return {
+          id: catalogAlbumId || String(al.id),
+          source: 'apple' as const,
+          title: String(catalogAttr.name ?? al.attributes?.name ?? '未知专辑'),
+          artist: String(catalogAttr.artistName ?? al.attributes?.artistName ?? '未知艺术家'),
+          coverUrl:
+            formatAppleArtwork(catalogAttr.artwork?.url, 800) ??
+            formatAppleArtwork(al.attributes?.artwork?.url, 800),
+          year: (catalogAttr.releaseDate || al.attributes?.releaseDate)
+            ? Number.parseInt(
+                String(catalogAttr.releaseDate || al.attributes?.releaseDate).slice(0, 4),
+                10
+              ) || undefined
+            : undefined,
+          genre: Array.isArray(catalogAttr.genreNames)
+            ? String(catalogAttr.genreNames[0] ?? '')
+            : Array.isArray(al.attributes?.genreNames)
+              ? String(al.attributes.genreNames[0] ?? '')
+              : undefined,
+          trackCount: totalTracks,
+          totalPlayCount: 0,
+          collectedTrackCount: Number(al.attributes?.trackCount ?? 0),
+          isExplicitlyCollected: true
+        }
+      }
     )
 
     const songData = Array.isArray(songsJson?.data) ? songsJson.data : []
@@ -583,14 +634,176 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     })
   }
 
+  private async resolveCatalogAlbumId(
+    sf: string,
+    albumId: string,
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    libraryAlbumObj?: any,
+    hintAlbum?: Album
+  ): Promise<string> {
+    if (/^\d+$/.test(albumId)) return albumId
+
+    // 1. Check direct catalog relationship on library album object
+    const relCatId =
+      libraryAlbumObj?.relationships?.catalog?.data?.[0]?.id ??
+      libraryAlbumObj?.attributes?.playParams?.catalogId
+    if (relCatId && /^\d+$/.test(String(relCatId))) {
+      return String(relCatId)
+    }
+
+    // 2. Ask Apple Music's `/v1/me/library/albums/:id/catalog` mapping endpoint
+    if (albumId.startsWith('l.')) {
+      const catMapJson = await this.ampGet(
+        `/v1/me/library/albums/${encodeURIComponent(albumId)}/catalog`,
+        true
+      )
+      const mappedId = catMapJson?.data?.[0]?.id
+      if (mappedId && /^\d+$/.test(String(mappedId))) {
+        return String(mappedId)
+      }
+    }
+
+    // 3. Resolve exact catalog album via any known track's catalogId (`/v1/catalog/:sf/songs/:songId?include=albums`)
+    const seedTrackCatalogId =
+      hintAlbum?.tracks?.find((t) => /^\d+$/.test(t.extra?.catalogId || ''))?.extra?.catalogId ||
+      hintAlbum?.tracks?.find((t) => /^\d+$/.test(t.id))?.id ||
+      (() => {
+        const libTracks = Array.isArray(libraryAlbumObj?.relationships?.tracks?.data)
+          ? libraryAlbumObj.relationships.tracks.data
+          : []
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        for (const rt of libTracks as any[]) {
+          const cid = rt?.attributes?.playParams?.catalogId || rt?.relationships?.catalog?.data?.[0]?.id
+          if (cid && /^\d+$/.test(String(cid))) return String(cid)
+        }
+        return ''
+      })()
+
+    if (seedTrackCatalogId) {
+      const songJson = await this.ampGet(
+        `/v1/catalog/${sf}/songs/${encodeURIComponent(seedTrackCatalogId)}?include=albums`,
+        false
+      )
+      const songAlbumId = songJson?.data?.[0]?.relationships?.albums?.data?.[0]?.id
+      if (songAlbumId && /^\d+$/.test(String(songAlbumId))) {
+        return String(songAlbumId)
+      }
+    }
+
+    // 4. Fallback: search catalog albums by album title + artist name
+    const title = String(libraryAlbumObj?.attributes?.name ?? hintAlbum?.title ?? '').trim()
+    const artist = String(libraryAlbumObj?.attributes?.artistName ?? hintAlbum?.artist ?? '').trim()
+    if (title && title !== '未知专辑') {
+      const term = artist && artist !== '未知艺术家' ? `${title} ${artist}` : title
+      const sJson = await this.ampGet(
+        `/v1/catalog/${sf}/search?term=${encodeURIComponent(term)}&types=albums&limit=5`,
+        false
+      )
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const candidates: any[] = Array.isArray(sJson?.results?.albums?.data)
+        ? sJson.results.albums.data
+        : []
+      const norm = (v: string) => v.toLowerCase().replace(/\s+/g, '')
+      const exact =
+        candidates.find(
+          (c) =>
+            norm(String(c?.attributes?.name ?? '')) === norm(title) &&
+            (!artist || norm(String(c?.attributes?.artistName ?? '')).includes(norm(artist)))
+        ) ??
+        candidates.find((c) => norm(String(c?.attributes?.name ?? '')) === norm(title)) ??
+        candidates[0]
+      if (exact?.id && /^\d+$/.test(String(exact.id))) {
+        return String(exact.id)
+      }
+    }
+
+    return ''
+  }
+
   async getAlbumDetail(albumId: string, hintAlbum?: Album): Promise<Album | null> {
     const sf = await this.ensureStorefront()
     const isLibraryId = albumId.startsWith('l.')
-    const endpoint = isLibraryId
-      ? `/v1/me/library/albums/${encodeURIComponent(albumId)}?include=tracks`
-      : `/v1/catalog/${sf}/albums/${encodeURIComponent(albumId)}`
-    const json = await this.ampGet(endpoint, isLibraryId)
-    const al = json?.data?.[0]
+    const localCounts = this.ctx.db.getPlayCountMap('apple')
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let libraryAlbumObj: any = null
+    if (isLibraryId) {
+      const libJson = await this.ampGet(
+        `/v1/me/library/albums/${encodeURIComponent(albumId)}?include=catalog,tracks`,
+        true
+      )
+      libraryAlbumObj = libJson?.data?.[0] ?? null
+    }
+
+    // Always resolve to the full official Catalog Album so ALL tracks of the album are shown (not just collected ones!)
+    const catalogAlbumId = await this.resolveCatalogAlbumId(sf, albumId, libraryAlbumObj, hintAlbum)
+
+    if (catalogAlbumId) {
+      const catJson = await this.ampGet(
+        `/v1/catalog/${sf}/albums/${encodeURIComponent(catalogAlbumId)}`,
+        false
+      )
+      const catAl = catJson?.data?.[0]
+      if (catAl) {
+        const attr = catAl.attributes ?? {}
+        const coverUrl = formatAppleArtwork(attr.artwork?.url, 800) ?? hintAlbum?.coverUrl
+        const year = attr.releaseDate
+          ? Number.parseInt(String(attr.releaseDate).slice(0, 4), 10) || undefined
+          : hintAlbum?.year
+        const base: Partial<Album> = {
+          id: albumId,
+          title: String(attr.name ?? hintAlbum?.title ?? '未知专辑'),
+          artist: String(attr.artistName ?? hintAlbum?.artist ?? '未知艺术家'),
+          coverUrl,
+          year
+        }
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const rawTracks: any[] = Array.isArray(catAl.relationships?.tracks?.data)
+          ? [...catAl.relationships.tracks.data]
+          : []
+        let nextPath: string | null =
+          typeof catAl.relationships?.tracks?.next === 'string'
+            ? catAl.relationships.tracks.next
+            : null
+        for (let p = 0; p < 3 && nextPath; p++) {
+          const nextJson = await this.ampGet(nextPath, false)
+          if (Array.isArray(nextJson?.data) && nextJson.data.length > 0) {
+            rawTracks.push(...nextJson.data)
+            nextPath = typeof nextJson.next === 'string' ? nextJson.next : null
+          } else {
+            break
+          }
+        }
+
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const tracks: Track[] = rawTracks.map((raw: any) => {
+          const t = mapAppleTrack(raw, base)
+          t.playCount = localCounts.get(t.id) ?? 0
+          return t
+        })
+
+        return {
+          id: albumId,
+          source: 'apple',
+          title: base.title!,
+          artist: base.artist!,
+          coverUrl,
+          year,
+          genre: Array.isArray(attr.genreNames)
+            ? String(attr.genreNames[0] ?? '')
+            : hintAlbum?.genre,
+          trackCount: tracks.length,
+          totalPlayCount: tracks.reduce((s, t) => s + (t.playCount ?? 0), 0),
+          collectedTrackCount: hintAlbum?.collectedTrackCount ?? tracks.length,
+          isExplicitlyCollected: hintAlbum?.isExplicitlyCollected,
+          tracks
+        }
+      }
+    }
+
+    // Fallback for uploaded/user-only library albums with no Apple Catalog counterpart
+    const al = libraryAlbumObj
     if (!al) return hintAlbum ?? null
     const attr = al.attributes ?? {}
     const coverUrl = formatAppleArtwork(attr.artwork?.url, 800) ?? hintAlbum?.coverUrl
@@ -604,12 +817,10 @@ export class AppleMusicProvider implements OnlineMusicProvider {
       coverUrl,
       year
     }
-    const localCounts = this.ctx.db.getPlayCountMap('apple')
     let rawTracks = Array.isArray(al.relationships?.tracks?.data)
       ? al.relationships.tracks.data
       : []
 
-    // For library albums, also request `/tracks?include=catalog` so each track carries its catalogId
     if (isLibraryId) {
       const trJson = await this.ampGet(
         `/v1/me/library/albums/${encodeURIComponent(albumId)}/tracks?limit=100&include=catalog`,
@@ -797,37 +1008,457 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     }
   }
 
+  private capTracksPerArtist(tracks: Track[], maxPerArtist: number): Track[] {
+    const counts = new Map<string, number>()
+    const out: Track[] = []
+    for (const t of tracks) {
+      const key = (t.artist || '').split(/\s*(?:\/|&|,|、)\s*/)[0]?.trim().toLowerCase() || 'unknown'
+      const cur = counts.get(key) ?? 0
+      if (cur >= maxPerArtist) continue
+      counts.set(key, cur + 1)
+      out.push(t)
+    }
+    return out
+  }
+
+  private filterUncollected(tracks: Track[], extraExcludeIds?: Set<string>): Track[] {
+    const out: Track[] = []
+    const seenIds = new Set<string>()
+    const seenKeys = new Set<string>()
+    for (const t of tracks) {
+      if (!t?.id || !t.title) continue
+      if (this.exploreCollectedIds.has(t.id) || extraExcludeIds?.has(t.id)) continue
+      const k = trackDedupKey(t)
+      if (this.exploreCollectedKeys.has(k)) continue
+      if (seenIds.has(t.id) || seenKeys.has(k)) continue
+      seenIds.add(t.id)
+      seenKeys.add(k)
+      out.push(t)
+    }
+    return out
+  }
+
+  private async resolveCatalogArtistId(sf: string, artistName: string): Promise<string | null> {
+    const clean = artistName.trim()
+    if (!clean || clean === '未知艺术家') return null
+    const json = await this.ampGet(
+      `/v1/catalog/${sf}/search?term=${encodeURIComponent(clean)}&types=artists&limit=3`,
+      false
+    ).catch(() => null)
+    const list = Array.isArray(json?.results?.artists?.data) ? json.results.artists.data : []
+    if (list.length === 0) return null
+    const lower = clean.toLowerCase()
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const exact = list.find((a: any) => String(a?.attributes?.name ?? '').trim().toLowerCase() === lower)
+    return String((exact ?? list[0]).id ?? '') || null
+  }
+
   async getExploreFeed(refreshSeed = 0): Promise<ExploreFeed> {
     const sf = await this.ensureStorefront()
-    const json = await this.ampGet(
-      `/v1/catalog/${sf}/charts?types=songs&limit=30`,
-      false
-    )
-    const chartSongs: Track[] = (
-      Array.isArray(json?.results?.songs?.[0]?.data) ? json.results.songs[0].data : []
-    ).map(
+    const localCounts = this.ctx.db.getPlayCountMap('apple')
+    const loggedIn = Boolean(this.isCompanionLoggedIn() || this.getUserToken())
+
+    // 1. Gather user's collected library + recent listening history to accurately analyze taste & exclude collected songs
+    const libraryTracks: Track[] = []
+    const recentTracks: Track[] = []
+    const collectedGenreCounts = new Map<string, number>()
+
+    if (loggedIn) {
+      const [libP0, libP1, libP2, recentJson, heavyJson, libAlbumsJson] = await Promise.all([
+        this.ampGet('/v1/me/library/songs?limit=100&offset=0&include=catalog', true).catch(() => null),
+        this.ampGet('/v1/me/library/songs?limit=100&offset=100&include=catalog', true).catch(() => null),
+        this.ampGet('/v1/me/library/songs?limit=100&offset=200&include=catalog', true).catch(() => null),
+        this.ampGet('/v1/me/recent/played/tracks?limit=30', true).catch(() => null),
+        this.ampGet('/v1/me/history/heavy-rotation?limit=20', true).catch(() => null),
+        this.ampGet('/v1/me/library/albums?limit=100&include=catalog', true).catch(() => null)
+      ])
+
+      for (const page of [libP0, libP1, libP2]) {
+        const items = Array.isArray(page?.data) ? page.data : []
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        for (const raw of items as any[]) {
+          const t = mapAppleTrack(raw)
+          t.playCount = localCounts.get(t.id) ?? 0
+          t.liked = true
+          libraryTracks.push(t)
+          const genres: string[] = Array.isArray(raw?.relationships?.catalog?.data?.[0]?.attributes?.genreNames)
+            ? raw.relationships.catalog.data[0].attributes.genreNames
+            : Array.isArray(raw?.attributes?.genreNames)
+              ? raw.attributes.genreNames
+              : []
+          for (const g of genres) {
+            const gs = String(g || '').trim()
+            if (gs && gs.toLowerCase() !== 'music' && gs !== '音乐') {
+              collectedGenreCounts.set(gs, (collectedGenreCounts.get(gs) ?? 0) + 1)
+            }
+          }
+        }
+      }
+
+      const rawRecent = Array.isArray(recentJson?.data) ? recentJson.data : []
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      (s: any) => mapAppleTrack(s)
-    )
-    const pool = dedupeTracks(chartSongs)
+      for (const raw of rawRecent as any[]) {
+        const t = mapAppleTrack(raw)
+        t.playCount = localCounts.get(t.id) ?? 0
+        recentTracks.push(t)
+      }
+
+      // Also extract genres from heavy rotation & library albums
+      const albumItems = [
+        ...(Array.isArray(libAlbumsJson?.data) ? libAlbumsJson.data : []),
+        ...(Array.isArray(heavyJson?.data) ? heavyJson.data : [])
+      ]
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      for (const al of albumItems as any[]) {
+        const genres: string[] = Array.isArray(al?.relationships?.catalog?.data?.[0]?.attributes?.genreNames)
+          ? al.relationships.catalog.data[0].attributes.genreNames
+          : Array.isArray(al?.attributes?.genreNames)
+            ? al.attributes.genreNames
+            : []
+        for (const g of genres) {
+          const gs = String(g || '').trim()
+          if (gs && gs.toLowerCase() !== 'music' && gs !== '音乐') {
+            collectedGenreCounts.set(gs, (collectedGenreCounts.get(gs) ?? 0) + 1)
+          }
+        }
+      }
+    }
+
+    // Build strict exclusion sets of all already-collected tracks
+    this.exploreCollectedIds.clear()
+    this.exploreCollectedKeys.clear()
+    for (const t of libraryTracks) {
+      this.exploreCollectedIds.add(t.id)
+      this.exploreCollectedKeys.add(trackDedupKey(t))
+    }
+
+    // Rank user's favorite artists from library + recent listening + local play counts
+    const artistWeight = new Map<string, number>()
+    const addArtistWeight = (artistStr: string, w: number) => {
+      for (const part of (artistStr || '').split(/\s*(?:\/|&|,|、|feat\.?|ft\.?)\s*/i)) {
+        const name = part.trim()
+        if (!name || name === '未知艺术家' || name.length < 2) continue
+        artistWeight.set(name, (artistWeight.get(name) ?? 0) + w)
+      }
+    }
+    for (const t of libraryTracks) {
+      addArtistWeight(t.artist, 1 + Math.min(6, (t.playCount ?? 0) * 0.6))
+    }
+    for (const t of recentTracks) {
+      addArtistWeight(t.artist, 1.5)
+    }
+
+    const rankedArtists = Array.from(artistWeight.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([name]) => name)
+    const rankedGenres = Array.from(collectedGenreCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([g]) => g)
+
+    this.exploreSeedArtists = rankedArtists.slice(0, 16)
+    this.exploreSeedGenres = rankedGenres.slice(0, 8)
+
     const dateLabel = getTodayDateLabel()
     const seed = `apple-${dateLabel}-${refreshSeed}`
-    const daily30 = seededShuffle(pool, `${seed}-daily`).slice(0, 30)
-    const guessYouLike = seededShuffle(pool, `${seed}-guess`).slice(0, 12)
-    const used = new Set(daily30.map(trackDedupKey))
+
+    // Rotate seed artists slightly on refresh so each refresh surfaces fresh uncollected songs
+    const pickedSeedArtists = seededShuffle(rankedArtists.slice(0, 14), `${seed}-artists`).slice(0, 6)
+    const pickedSeedGenres = seededShuffle(rankedGenres.slice(0, 6), `${seed}-genres`).slice(0, 3)
+
+    // 2. Multi-channel personalized uncollected discovery in parallel
+    const [recsJson, chartsJson, resolvedArtistIds] = await Promise.all([
+      loggedIn
+        ? this.ampGet('/v1/me/recommendations?limit=20&types=playlists,albums', true).catch(() => null)
+        : Promise.resolve(null),
+      this.ampGet(`/v1/catalog/${sf}/charts?types=songs&limit=50`, false).catch(() => null),
+      Promise.all(pickedSeedArtists.map((name) => this.resolveCatalogArtistId(sf, name)))
+    ])
+
+    const validSeedArtistIds = Array.from(new Set(resolvedArtistIds.filter((id): id is string => Boolean(id))))
+
+    // Extract Apple Music official personalized playlists & albums from /v1/me/recommendations
+    const recommendedPlaylists: Playlist[] = []
+    const recCatalogPlaylistIds: string[] = []
+    const recCatalogAlbumIds: string[] = []
+    const seenPlIds = new Set<string>()
+
+    const recGroups = Array.isArray(recsJson?.data) ? recsJson.data : []
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    for (const group of recGroups as any[]) {
+      const contents = Array.isArray(group?.relationships?.contents?.data)
+        ? group.relationships.contents.data
+        : []
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      for (const item of contents as any[]) {
+        const type = String(item?.type ?? '')
+        const id = String(item?.id ?? '')
+        if (!id) continue
+        if (type === 'playlists' && id.startsWith('pl.') && !seenPlIds.has(id)) {
+          seenPlIds.add(id)
+          recommendedPlaylists.push({
+            id,
+            source: 'apple',
+            title: String(item.attributes?.name ?? 'Apple Music 推荐歌单'),
+            creator: String(item.attributes?.curatorName ?? 'Apple Music'),
+            coverUrl: formatAppleArtwork(item.attributes?.artwork?.url, 600),
+            trackCount: Number(item.attributes?.trackCount ?? 0)
+          })
+          recCatalogPlaylistIds.push(id)
+        } else if (type === 'albums' && /^\d+$/.test(id) && recCatalogAlbumIds.length < 4) {
+          recCatalogAlbumIds.push(id)
+        }
+      }
+    }
+
+    // Channel A (personal recs playlists/albums) + Channel B (similar artists) + Channel C (favorite artist deep cuts/latest) + Channel D (genre catalog search)
+    const [recPlaylistTrackBatches, recAlbumTrackBatches, similarArtistsBatches, favArtistTopBatches, favArtistLatestBatches, genreSearchBatches] =
+      await Promise.all([
+        Promise.all(
+          seededShuffle(recCatalogPlaylistIds, `${seed}-recpl`)
+            .slice(0, 4)
+            .map((pid) =>
+              this.ampGet(`/v1/catalog/${sf}/playlists/${encodeURIComponent(pid)}/tracks?limit=30`, false)
+                .then((j) => (Array.isArray(j?.data) ? j.data.map((s: unknown) => mapAppleTrack(s)) : []))
+                .catch(() => [] as Track[])
+            )
+        ),
+        Promise.all(
+          recCatalogAlbumIds.slice(0, 3).map((aid) =>
+            this.ampGet(`/v1/catalog/${sf}/albums/${encodeURIComponent(aid)}/tracks?limit=20`, false)
+              .then((j) => (Array.isArray(j?.data) ? j.data.map((s: unknown) => mapAppleTrack(s)) : []))
+              .catch(() => [] as Track[])
+          )
+        ),
+        Promise.all(
+          validSeedArtistIds.slice(0, 5).map((aid) =>
+            this.ampGet(`/v1/catalog/${sf}/artists/${encodeURIComponent(aid)}/view/similar-artists?limit=8`, false)
+              .then((j) =>
+                Array.isArray(j?.data)
+                  ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                    (j.data as any[]).map((a) => String(a?.id ?? '')).filter(Boolean)
+                  : []
+              )
+              .catch(() => [] as string[])
+          )
+        ),
+        Promise.all(
+          validSeedArtistIds.slice(0, 5).map((aid) =>
+            this.ampGet(`/v1/catalog/${sf}/artists/${encodeURIComponent(aid)}/view/top-songs?limit=20`, false)
+              .then((j) => (Array.isArray(j?.data) ? j.data.map((s: unknown) => mapAppleTrack(s)) : []))
+              .catch(() => [] as Track[])
+          )
+        ),
+        Promise.all(
+          validSeedArtistIds.slice(0, 4).map((aid) =>
+            this.ampGet(`/v1/catalog/${sf}/artists/${encodeURIComponent(aid)}/view/latest-release?include=tracks`, false)
+              .then(async (j) => {
+                const relAlbum = j?.data?.[0]
+                if (!relAlbum?.id) return [] as Track[]
+                const tracksData = relAlbum?.relationships?.tracks?.data
+                if (Array.isArray(tracksData) && tracksData.length > 0) {
+                  return tracksData.map((s: unknown) => mapAppleTrack(s))
+                }
+                const alTracks = await this.ampGet(
+                  `/v1/catalog/${sf}/albums/${encodeURIComponent(String(relAlbum.id))}/tracks?limit=15`,
+                  false
+                ).catch(() => null)
+                return Array.isArray(alTracks?.data) ? alTracks.data.map((s: unknown) => mapAppleTrack(s)) : []
+              })
+              .catch(() => [] as Track[])
+          )
+        ),
+        Promise.all(
+          pickedSeedGenres.slice(0, 3).map((genre) =>
+            this.ampGet(
+              `/v1/catalog/${sf}/search?term=${encodeURIComponent(genre)}&types=songs&limit=25`,
+              false
+            )
+              .then((j) =>
+                Array.isArray(j?.results?.songs?.data)
+                  ? j.results.songs.data.map((s: unknown) => mapAppleTrack(s))
+                  : []
+              )
+              .catch(() => [] as Track[])
+          )
+        )
+      ])
+
+    // Fetch top songs from discovered similar artists (huge source of high-taste uncollected new songs!)
+    const seedIdSet = new Set(validSeedArtistIds)
+    const uniqueSimilarArtistIds = Array.from(new Set(similarArtistsBatches.flat())).filter(
+      (id) => !seedIdSet.has(id)
+    )
+    const pickedSimilarArtistIds = seededShuffle(uniqueSimilarArtistIds, `${seed}-simar`).slice(0, 10)
+    const similarArtistTrackBatches = await Promise.all(
+      pickedSimilarArtistIds.map((simId) =>
+        this.ampGet(`/v1/catalog/${sf}/artists/${encodeURIComponent(simId)}/view/top-songs?limit=10`, false)
+          .then((j) => (Array.isArray(j?.data) ? j.data.map((s: unknown) => mapAppleTrack(s)) : []))
+          .catch(() => [] as Track[])
+      )
+    )
+
+    const chartSongs: Track[] = (
+      Array.isArray(chartsJson?.results?.songs?.[0]?.data) ? chartsJson.results.songs[0].data : []
+    ).map((s: unknown) => mapAppleTrack(s))
+
+    // Assemble prioritized uncollected pools (strictly excluding already-collected library tracks!)
+    const personalizedRecTracks = this.filterUncollected([
+      ...recPlaylistTrackBatches.flat(),
+      ...recAlbumTrackBatches.flat()
+    ])
+    const similarArtistTracks = this.filterUncollected(similarArtistTrackBatches.flat())
+    const favDeepCutTracks = this.filterUncollected([
+      ...favArtistLatestBatches.flat(),
+      ...favArtistTopBatches.flat()
+    ])
+    const genreDiscoveryTracks = this.filterUncollected(genreSearchBatches.flat())
+    const uncollectedChartTracks = this.filterUncollected(chartSongs)
+
+    // Interleave pools for rich, high-taste, low-repetition uncollected discovery
+    const combinedUncollected = this.filterUncollected([
+      ...seededShuffle(personalizedRecTracks, `${seed}-p1`),
+      ...seededShuffle(similarArtistTracks, `${seed}-p2`),
+      ...seededShuffle(favDeepCutTracks, `${seed}-p3`),
+      ...seededShuffle(genreDiscoveryTracks, `${seed}-p4`),
+      ...seededShuffle(uncollectedChartTracks, `${seed}-p5`)
+    ])
+
+    // Save full uncollected pool (100-250+ songs) for endless Guess You Like auto-append
+    this.exploreCandidatePool = combinedUncollected
+    this.explorePoolUpdatedAt = Date.now()
+
+    // Fallback to chartSongs only if somehow uncollected pool is completely empty (e.g. offline/unlogged)
+    const workingPool = combinedUncollected.length > 0 ? combinedUncollected : dedupeTracks(chartSongs)
+
+    // Daily 30: balanced mix of personal recs + similar artists + fav artist deep cuts (all uncollected, max 2/artist)
+    const dailyInterleaved = this.capTracksPerArtist(
+      this.filterUncollected([
+        ...seededShuffle(personalizedRecTracks, `${seed}-d-rec`).slice(0, 14),
+        ...seededShuffle(similarArtistTracks, `${seed}-d-sim`).slice(0, 14),
+        ...seededShuffle(favDeepCutTracks, `${seed}-d-fav`).slice(0, 10),
+        ...seededShuffle(genreDiscoveryTracks, `${seed}-d-gen`).slice(0, 8),
+        ...workingPool
+      ]),
+      2
+    )
+    const daily30 = (dailyInterleaved.length >= 12 ? dailyInterleaved : workingPool).slice(0, 30)
+    const dailyKeys = new Set(daily30.map(trackDedupKey))
+
+    // Guess You Like: 20 fresh uncollected tracks distinct from daily30 where possible
+    const guessPool = this.capTracksPerArtist(
+      seededShuffle(
+        workingPool.filter((t) => !dailyKeys.has(trackDedupKey(t))),
+        `${seed}-guess`
+      ),
+      2
+    )
+    const guessYouLike = (
+      guessPool.length >= 16
+        ? guessPool
+        : [...guessPool, ...seededShuffle(workingPool, `${seed}-guess-fill`)]
+    ).slice(0, 20)
+    const usedKeys = new Set([...dailyKeys, ...guessYouLike.map(trackDedupKey)])
+
+    // Similar Tracks ("口味延展 / 相似风格"): heavily focused on similar artists & favorite artist uncollected deep cuts
+    const simPriority = this.capTracksPerArtist(
+      seededShuffle(
+        this.filterUncollected([...similarArtistTracks, ...favDeepCutTracks, ...genreDiscoveryTracks]).filter(
+          (t) => !usedKeys.has(trackDedupKey(t))
+        ),
+        `${seed}-sim`
+      ),
+      2
+    )
+    const similarTracks = (
+      simPriority.length >= 12
+        ? simPriority
+        : seededShuffle(
+            workingPool.filter((t) => !dailyKeys.has(trackDedupKey(t))),
+            `${seed}-sim-fb`
+          )
+    ).slice(0, 24)
+
+    // Top 30 Days: user's recent heavy listening or chart songs
+    const top30Source = dedupeTracks([...recentTracks, ...libraryTracks.slice(0, 30)])
+    const top30Days = (top30Source.length >= 8 ? top30Source : chartSongs).slice(0, 30)
+
+    const tasteBase = libraryTracks.length > 0 ? libraryTracks : recentTracks.length > 0 ? recentTracks : workingPool
     return {
       source: 'apple',
       dateLabel,
-      tasteProfile: analyzeTasteProfile(pool, this.ctx.db.getPlayCountMap('apple')),
+      tasteProfile: analyzeTasteProfile(tasteBase, localCounts),
       daily30,
       guessYouLike,
-      top30Days: chartSongs.slice(0, 30),
-      similarTracks: seededShuffle(
-        pool.filter((t) => !used.has(trackDedupKey(t))),
-        `${seed}-sim`
-      ).slice(0, 15),
-      similarPlaylists: [],
+      top30Days,
+      similarTracks,
+      similarPlaylists: recommendedPlaylists.slice(0, 12),
       generatedAt: Date.now()
     }
+  }
+
+  async getGuessYouLikeBatch(excludeSongIds: string[] = []): Promise<Track[]> {
+    const excludeSet = new Set(excludeSongIds)
+    const stale = Date.now() - this.explorePoolUpdatedAt > 20 * 60_000
+
+    // Refresh pool if empty or stale
+    if (this.exploreCandidatePool.length === 0 || stale) {
+      await this.getExploreFeed(Math.floor(Math.random() * 10_000)).catch(() => null)
+    }
+
+    let fresh = this.filterUncollected(this.exploreCandidatePool, excludeSet)
+
+    // If cached pool is running low (< 12 unplayed songs), dynamically expand using another wave of similar artists / genres
+    if (fresh.length < 12) {
+      const sf = await this.ensureStorefront()
+      const seed = `apple-batch-${Date.now()}`
+      const extraArtists = seededShuffle(this.exploreSeedArtists, seed).slice(0, 3)
+      const extraGenres = seededShuffle(this.exploreSeedGenres, `${seed}-g`).slice(0, 2)
+
+      const artistIds = (
+        await Promise.all(extraArtists.map((name) => this.resolveCatalogArtistId(sf, name)))
+      ).filter((id): id is string => Boolean(id))
+
+      const simIdBatches = await Promise.all(
+        artistIds.map((aid) =>
+          this.ampGet(`/v1/catalog/${sf}/artists/${encodeURIComponent(aid)}/view/similar-artists?limit=12`, false)
+            .then((j) =>
+              Array.isArray(j?.data)
+                ? // eslint-disable-next-line @typescript-eslint/no-explicit-any
+                  (j.data as any[]).map((a) => String(a?.id ?? '')).filter(Boolean)
+                : []
+            )
+            .catch(() => [] as string[])
+        )
+      )
+      const pickedSims = seededShuffle(Array.from(new Set(simIdBatches.flat())), `${seed}-s`).slice(0, 6)
+      const [simBatches, genreBatches] = await Promise.all([
+        Promise.all(
+          pickedSims.map((simId) =>
+            this.ampGet(`/v1/catalog/${sf}/artists/${encodeURIComponent(simId)}/view/top-songs?limit=12`, false)
+              .then((j) => (Array.isArray(j?.data) ? j.data.map((s: unknown) => mapAppleTrack(s)) : []))
+              .catch(() => [] as Track[])
+          )
+        ),
+        Promise.all(
+          extraGenres.map((g) =>
+            this.ampGet(`/v1/catalog/${sf}/search?term=${encodeURIComponent(g)}&types=songs&limit=25&offset=25`, false)
+              .then((j) =>
+                Array.isArray(j?.results?.songs?.data)
+                  ? j.results.songs.data.map((s: unknown) => mapAppleTrack(s))
+                  : []
+              )
+              .catch(() => [] as Track[])
+          )
+        )
+      ])
+
+      const newlyDiscovered = this.filterUncollected([...simBatches.flat(), ...genreBatches.flat()])
+      if (newlyDiscovered.length > 0) {
+        this.exploreCandidatePool = this.filterUncollected([...this.exploreCandidatePool, ...newlyDiscovered])
+        fresh = this.filterUncollected(this.exploreCandidatePool, excludeSet)
+      }
+    }
+
+    return this.capTracksPerArtist(seededShuffle(fresh, `am-gyl-${Date.now()}`), 2).slice(0, 15)
   }
 }

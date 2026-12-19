@@ -1416,21 +1416,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!cleanName) return
     set((s) => {
       const nextStack = pushViewStack(s.viewStack, s.activeView, 'artistDetail')
+      const reuseSameArtist =
+        s.selectedArtist &&
+        s.selectedArtist.source === source &&
+        s.selectedArtist.name === cleanName &&
+        (s.selectedArtist.hotTracks.length > 0 || s.selectedArtist.albums.length > 0)
       return {
         viewStack: nextStack,
         previousView: nextStack[nextStack.length - 1] ?? 'shelf',
         activeView: 'artistDetail',
         showLyrics: false,
-        selectedArtist: {
-          id: hintId || `loading-${cleanName}`,
-          source,
-          name: cleanName,
-          bio: '',
-          hotTracks: [],
-          albums: []
-        },
-        selectedArtistLoading: true,
-        artistPalette: initialPalette ?? s.playerPalette
+        selectedArtist: reuseSameArtist
+          ? s.selectedArtist
+          : {
+              id: hintId || `loading-${cleanName}`,
+              source,
+              name: cleanName,
+              bio: '',
+              hotTracks: [],
+              albums: []
+            },
+        selectedArtistLoading: !reuseSameArtist,
+        artistPalette: reuseSameArtist ? s.artistPalette : (initialPalette ?? s.playerPalette)
       }
     })
 

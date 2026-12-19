@@ -45,6 +45,7 @@ const QR_SUPPORTED_SOURCES = new Set<OnlineSource>([
   'netease',
   'kugou',
   'kugou_lite',
+  'qishui',
   'bodian'
 ])
 
