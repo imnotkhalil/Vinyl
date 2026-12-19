@@ -1,0 +1,181 @@
+name: Build & Release (Windows + macOS)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Target platforms to build'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - windows
+          - macos
+      mac_arch:
+        description: 'Target macOS architecture'
+        required: true
+        default: 'universal'
+        type: choice
+        options:
+          - universal
+          - arm64
+          - x64
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Build Windows (x64 Setup + Portable)
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: 'url.https://github.com/.insteadOf'
+          GIT_CONFIG_VALUE_0: 'ssh://git@github.com/'
+        run: npm ci
+
+      - name: Typecheck & Unit tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Package Windows Setup & Portable
+        run: npm run package:win
+
+      - name: Compute SHA-256
+        run: |
+          $files = Get-ChildItem -Path 'dist' -File | Where-Object { $_.Name -match '^Vinyl-.*-x64-(Setup|Portable)\.exe$' }
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash $f.FullName -Algorithm SHA256).Hash
+            "$hash  $($f.Name)"
+          }
+          $lines | Set-Content -Path 'dist/win-SHA256.txt' -Encoding UTF8
+          Get-Content 'dist/win-SHA256.txt'
+          @(
+            '### Windows Build Artifacts'
+            '```'
+            ($files | ForEach-Object { "{0} ({1:N1} MB)" -f $_.Name, ($_.Length / 1MB) })
+            ''
+            $lines
+            '```'
+          ) | Add-Content -Path $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vinyl-windows-x64
+          path: |
+            app/dist/Vinyl-*-x64-Setup.exe
+            app/dist/Vinyl-*-x64-Portable.exe
+            app/dist/win-SHA256.txt
+          retention-days: 30
+
+      - name: Attach Windows installers to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app/dist/Vinyl-*-x64-Setup.exe
+            app/dist/Vinyl-*-x64-Portable.exe
+            app/dist/win-SHA256.txt
+          generate_release_notes: true
+
+  build-mac:
+    name: Build macOS (${{ inputs.mac_arch || 'universal' }})
+    if: github.event_name == 'push' || inputs.platform == 'all' || inputs.platform == 'macos'
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install dependencies
+        env:
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: 'url.https://github.com/.insteadOf'
+          GIT_CONFIG_VALUE_0: 'ssh://git@github.com/'
+        run: npm ci
+
+      - name: Typecheck & Unit tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Package macOS DMG
+        run: |
+          ARCH="${{ inputs.mac_arch || 'universal' }}"
+          if [ "$ARCH" = "arm64" ]; then
+            npm run package:mac:arm64
+          elif [ "$ARCH" = "x64" ]; then
+            npm run package:mac:x64
+          else
+            npm run package:mac
+          fi
+
+      - name: Verify DMG & compute SHA-256
+        run: |
+          ls -lh dist/*.dmg
+          for f in dist/*.dmg; do
+            hdiutil verify "$f"
+          done
+          (cd dist && shasum -a 256 *.dmg) | tee dist/mac-SHA256.txt
+          {
+            echo "### macOS Build Artifacts"
+            echo '```'
+            ls -lh dist/*.dmg
+            echo ""
+            cat dist/mac-SHA256.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Vinyl-mac-${{ inputs.mac_arch || 'universal' }}
+          path: |
+            app/dist/*.dmg
+            app/dist/mac-SHA256.txt
+          retention-days: 30
+
+      - name: Attach macOS DMG to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            app/dist/*.dmg
+            app/dist/mac-SHA256.txt
+          generate_release_notes: true
