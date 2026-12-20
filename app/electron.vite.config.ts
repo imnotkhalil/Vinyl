@@ -37,6 +37,11 @@ export default defineConfig({
   },
   renderer: {
     root: resolve('src/renderer'),
+    css: {
+      postcss: {
+        plugins: []
+      }
+    },
     resolve: {
       alias: {
         '@shared': resolve('src/shared'),
