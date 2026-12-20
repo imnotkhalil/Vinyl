@@ -17,11 +17,13 @@ import type {
   AudioQuality,
   AuthStatus,
   AuthUserProfile,
+  CreatePlaylistResult,
   ExploreFeed,
   LyricLine,
   LyricResult,
   LyricWord,
   Playlist,
+  PlaylistMutationResult,
   QrLoginSession,
   QrPollResult,
   SearchResult,
@@ -30,7 +32,12 @@ import type {
 } from '../../shared/types'
 import type { AppleMusicCompanion } from './appleMusicCompanion'
 import { fetchLrclibLyrics } from './sharedLyrics'
-import type { OnlineMusicProvider, ProviderContext } from './types'
+import type {
+  FavoriteSyncResult,
+  LikeSyncResult,
+  OnlineMusicProvider,
+  ProviderContext
+} from './types'
 import { openWebLoginWindow } from './webLoginFallback'
 
 const APPLE_UA =
@@ -221,10 +228,12 @@ function mapAppleTrack(raw: any, fallbackAlbum?: Partial<Album>): Track {
       formatAppleArtwork(attr.artwork?.url, 800) ??
       formatAppleArtwork(catalogAttr.artwork?.url, 800) ??
       fallbackAlbum?.coverUrl,
-    liked: false,
+    liked: String(raw?.id ?? '').startsWith('i.'),
+    favorited: Boolean(attr.inFavorites),
     extra: {
       previewUrl,
       catalogId,
+      ...(String(raw?.id ?? '').startsWith('i.') ? { librarySongId: String(raw.id) } : {}),
       artistId: artistRelId ? String(artistRelId) : ''
     }
   }
@@ -236,6 +245,10 @@ export class AppleMusicProvider implements OnlineMusicProvider {
   private readonly companion: AppleMusicCompanion | null
   private storefront = 'cn'
   private storefrontResolved = false
+  private libraryTrackIds = new Set<string>()
+  private librarySongIdByCatalogId = new Map<string, string>()
+  private favoriteTrackIds = new Set<string>()
+  private favoritesPlaylistId = ''
   private exploreCandidatePool: Track[] = []
   private exploreCollectedKeys = new Set<string>()
   private exploreCollectedIds = new Set<string>()
@@ -306,27 +319,41 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     return { developerToken, musicUserToken, storefront }
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private async ampGet(path: string, requireUser = false, userTokenOverride?: string): Promise<any> {
-    // Primary on Windows: run authenticated API calls inside the live WebView2 `music.apple.com` session
-    if (!userTokenOverride && this.isCompanionLoggedIn() && this.companion) {
-      const [cleanPath, qs] = path.replace(/^\/+/, '').split('?')
-      const query: Record<string, string> = {}
-      if (qs) {
-        for (const pair of qs.split('&')) {
-          const [k, v] = pair.split('=')
-          if (k) query[decodeURIComponent(k)] = v ? decodeURIComponent(v) : ''
-        }
+  private async ampRequest(
+    path: string,
+    opts: {
+      method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+      query?: Record<string, string | number>
+      body?: unknown
+      requireUser?: boolean
+      userTokenOverride?: string
+    } = {}
+  ): Promise<{ ok: boolean; status: number; data: unknown }> {
+    const method = opts.method ?? 'GET'
+    const [rawPath, qs] = path.replace(/^\/+/, '').split('?')
+    const query: Record<string, string | number> = { ...(opts.query ?? {}) }
+    if (qs) {
+      for (const pair of qs.split('&')) {
+        const [k, v] = pair.split('=')
+        if (k) query[decodeURIComponent(k)] = v ? decodeURIComponent(v) : ''
       }
-      const data = await this.companion.apiCall(cleanPath, query)
-      if (data) return data
-      if (requireUser) return null
+    }
+
+    const bodyStr = opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+
+    // Primary on Windows: execute through live WebView2 `music.apple.com` MusicKit instance
+    if (!opts.userTokenOverride && this.isCompanionLoggedIn() && this.companion) {
+      const fetchOptions =
+        method !== 'GET' || bodyStr !== undefined
+          ? { method, ...(bodyStr !== undefined ? { body: bodyStr } : {}) }
+          : undefined
+      return this.companion.apiRequest(rawPath, query, fetchOptions)
     }
 
     const devToken = await getAppleMusicToken(this.ctx.cache)
-    if (!devToken) return null
-    const userToken = userTokenOverride ?? this.getUserToken()
-    if (requireUser && !userToken) return null
+    if (!devToken) return { ok: false, status: 0, data: null }
+    const userToken = opts.userTokenOverride ?? this.getUserToken()
+    if (opts.requireUser && !userToken) return { ok: false, status: 401, data: null }
 
     const headers: Record<string, string> = {
       Authorization: `Bearer ${devToken}`,
@@ -335,13 +362,66 @@ export class AppleMusicProvider implements OnlineMusicProvider {
       'User-Agent': APPLE_UA,
       Accept: 'application/json'
     }
-    if (userToken) {
-      headers['Music-User-Token'] = userToken
+    if (userToken) headers['Music-User-Token'] = userToken
+    if (bodyStr !== undefined) headers['Content-Type'] = 'application/json'
+
+    const search = new URLSearchParams(
+      Object.entries(query).map(([k, v]): [string, string] => [k, String(v)])
+    ).toString()
+    const baseUrl = path.startsWith('http')
+      ? rawPath
+      : `https://amp-api.music.apple.com/${rawPath}`
+    const url = search ? `${baseUrl}?${search}` : baseUrl
+
+    try {
+      const res = await fetch(url, { method, headers, body: bodyStr })
+      const data = res.status === 204 ? null : await res.json().catch(() => null)
+      return { ok: res.ok, status: res.status, data }
+    } catch {
+      return { ok: false, status: 0, data: null }
     }
-    const url = path.startsWith('http') ? path : `https://amp-api.music.apple.com${path}`
-    const res = await fetch(url, { headers })
-    if (!res.ok) return null
-    return res.json().catch(() => null)
+  }
+
+  private resolveSongMutationId(track: Track): { id: string; isLibrary: boolean } {
+    const catalogId = String(track.extra?.catalogId ?? '').trim()
+    if (catalogId && !catalogId.startsWith('i.')) {
+      return { id: catalogId, isLibrary: false }
+    }
+    const rawId = String(track.id ?? '').trim()
+    return { id: rawId, isLibrary: rawId.startsWith('i.') }
+  }
+
+  private decorateTrackFlags(t: Track): Track {
+    const cid = t.extra?.catalogId
+    const lid = t.extra?.librarySongId || (t.id.startsWith('i.') ? t.id : undefined)
+    if (lid && cid) {
+      this.librarySongIdByCatalogId.set(cid, lid)
+    }
+    if (
+      t.liked ||
+      this.libraryTrackIds.has(t.id) ||
+      (cid && this.libraryTrackIds.has(cid))
+    ) {
+      t.liked = true
+    }
+    if (
+      t.favorited ||
+      this.favoriteTrackIds.has(t.id) ||
+      (cid && this.favoriteTrackIds.has(cid))
+    ) {
+      t.favorited = true
+    }
+    return t
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private async ampGet(path: string, requireUser = false, userTokenOverride?: string): Promise<any> {
+    const res = await this.ampRequest(path, {
+      method: 'GET',
+      requireUser,
+      userTokenOverride
+    })
+    return res.ok ? res.data : null
   }
 
   async getAuthStatus(): Promise<AuthStatus> {
@@ -441,6 +521,10 @@ export class AppleMusicProvider implements OnlineMusicProvider {
 
   async logout(): Promise<void> {
     this.storefrontResolved = false
+    this.libraryTrackIds.clear()
+    this.librarySongIdByCatalogId.clear()
+    this.favoriteTrackIds.clear()
+    this.favoritesPlaylistId = ''
     this.ctx.vault.delete('apple')
     if (this.companion) {
       await this.companion.logout().catch(() => {})
@@ -475,7 +559,7 @@ export class AppleMusicProvider implements OnlineMusicProvider {
       coverUrl: firstLibCover,
       trackCount: Number.isFinite(libTotal) ? libTotal : 0,
       isLikedPlaylist: false,
-      canEdit: false
+      canEdit: true
     }
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -483,6 +567,7 @@ export class AppleMusicProvider implements OnlineMusicProvider {
       if (!p?.id) continue
       const tags: string[] = Array.isArray(p.attributes?.tags) ? p.attributes.tags : []
       const isLiked = tags.includes('favorited') || Boolean(p.attributes?.isFavorited)
+      if (isLiked) this.favoritesPlaylistId = String(p.id)
       out.push({
         id: String(p.id),
         source: 'apple',
@@ -491,7 +576,7 @@ export class AppleMusicProvider implements OnlineMusicProvider {
         coverUrl: formatAppleArtwork(p.attributes?.artwork?.url, 600),
         trackCount: Number(p.attributes?.trackCount ?? 0),
         isLikedPlaylist: isLiked,
-        canEdit: Boolean(p.attributes?.canEdit)
+        canEdit: isLiked || Boolean(p.attributes?.canEdit)
       })
     }
     // Put Favorites playlist near the top, preceded by the user's full Library ("资料库")
@@ -503,23 +588,7 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     const localCounts = this.ctx.db.getPlayCountMap('apple')
 
     if (playlistId === 'am-library-songs') {
-      // Support official catalog playlists (e.g. from Explore recommendations: `pl.xxx`)
-    if (playlistId.startsWith('pl.')) {
-      const sf = await this.ensureStorefront()
-      const json = await this.ampGet(
-        `/v1/catalog/${sf}/playlists/${encodeURIComponent(playlistId)}/tracks?limit=100`,
-        false
-      )
-      const data = Array.isArray(json?.data) ? json.data : []
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      return (data as any[]).map((raw) => {
-        const t = mapAppleTrack(raw)
-        t.playCount = localCounts.get(t.id) ?? 0
-        return t
-      })
-    }
-
-    const PAGE_SIZE = 100
+      const PAGE_SIZE = 100
       const MAX_PAGES = 10
       const allTracks: Track[] = []
       for (let page = 0; page < MAX_PAGES; page++) {
@@ -532,6 +601,15 @@ export class AppleMusicProvider implements OnlineMusicProvider {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         for (const raw of data as any[]) {
           const t = mapAppleTrack(raw)
+          t.liked = true
+          this.libraryTrackIds.add(t.id)
+          if (t.extra?.catalogId) {
+            this.libraryTrackIds.add(t.extra.catalogId)
+            if (t.id.startsWith('i.')) {
+              this.librarySongIdByCatalogId.set(t.extra.catalogId, t.id)
+            }
+          }
+          this.decorateTrackFlags(t)
           t.playCount = localCounts.get(t.id) ?? 0
           allTracks.push(t)
         }
@@ -550,12 +628,13 @@ export class AppleMusicProvider implements OnlineMusicProvider {
       const data = Array.isArray(json?.data) ? json.data : []
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return (data as any[]).map((raw) => {
-        const t = mapAppleTrack(raw)
+        const t = this.decorateTrackFlags(mapAppleTrack(raw))
         t.playCount = localCounts.get(t.id) ?? 0
         return t
       })
     }
 
+    const isFavList = Boolean(this.favoritesPlaylistId && playlistId === this.favoritesPlaylistId)
     const PAGE_SIZE = 100
     const MAX_PAGES = 5
     const allTracks: Track[] = []
@@ -569,6 +648,12 @@ export class AppleMusicProvider implements OnlineMusicProvider {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       for (const raw of data as any[]) {
         const t = mapAppleTrack(raw)
+        if (isFavList) {
+          t.favorited = true
+          this.favoriteTrackIds.add(t.id)
+          if (t.extra?.catalogId) this.favoriteTrackIds.add(t.extra.catalogId)
+        }
+        this.decorateTrackFlags(t)
         t.playCount = localCounts.get(t.id) ?? 0
         allTracks.push(t)
       }
@@ -1460,5 +1545,246 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     }
 
     return this.capTracksPerArtist(seededShuffle(fresh, `am-gyl-${Date.now()}`), 2).slice(0, 15)
+  }
+
+  /**
+   * Heart button on Apple Music -> sync song to the user's Apple Music Library ("资料库").
+   */
+  async toggleLikeTrack(track: Track, targetLiked: boolean): Promise<LikeSyncResult> {
+    if (!this.getCred() && !this.isCompanionLoggedIn()) {
+      return { ok: false, liked: !targetLiked, synced: false, message: '请先登录 Apple Music' }
+    }
+    const { id, isLibrary } = this.resolveSongMutationId(track)
+    if (!id) {
+      return { ok: false, liked: !targetLiked, synced: false, message: '缺少 Apple Music 曲目 ID' }
+    }
+
+    if (targetLiked) {
+      if (isLibrary) {
+        this.libraryTrackIds.add(id)
+        return { ok: true, liked: true, synced: true, message: '该曲目已在 Apple Music 资料库中' }
+      }
+      const res = await this.ampRequest('v1/me/library', {
+        method: 'POST',
+        query: { 'ids[songs]': id },
+        requireUser: true
+      })
+      if (!res.ok) {
+        return {
+          ok: false,
+          liked: false,
+          synced: false,
+          message:
+            res.status === 401
+              ? 'Apple Music 登录已过期，请重新登录'
+              : `同步进 Apple Music 资料库失败（HTTP ${res.status || '网络异常'}）`
+        }
+      }
+      this.libraryTrackIds.add(id)
+      this.libraryTrackIds.add(track.id)
+      this.ctx.emitLibraryChanged('apple')
+      return { ok: true, liked: true, synced: true, message: '已同步添加进 Apple Music 资料库' }
+    }
+
+    // Removing from Apple Music library requires the `i.xxx` library song id
+    const libId =
+      track.extra?.librarySongId ||
+      (track.id.startsWith('i.') ? track.id : this.librarySongIdByCatalogId.get(id))
+    if (!libId) {
+      return {
+        ok: false,
+        liked: true,
+        synced: false,
+        message: '请在「资料库」歌单或 Apple Music 客户端中移出该歌曲'
+      }
+    }
+    const delRes = await this.ampRequest(`v1/me/library/songs/${encodeURIComponent(libId)}`, {
+      method: 'DELETE',
+      requireUser: true
+    })
+    if (!delRes.ok && delRes.status !== 404) {
+      return {
+        ok: false,
+        liked: true,
+        synced: false,
+        message: `从资料库移除失败（HTTP ${delRes.status || '网络异常'}）`
+      }
+    }
+    this.libraryTrackIds.delete(id)
+    this.libraryTrackIds.delete(libId)
+    this.librarySongIdByCatalogId.delete(id)
+    this.ctx.emitLibraryChanged('apple')
+    return { ok: true, liked: false, synced: true, message: '已从 Apple Music 资料库移出' }
+  }
+
+  /**
+   * Star (⭐) button on Apple Music -> native Apple Music Favorite, syncing directly with
+   * Apple Music's「喜爱的歌曲」(Favorite Songs) playlist (Folia `companionFavorites.cjs` parity).
+   */
+  async toggleFavoriteTrack(track: Track, targetFavorited: boolean): Promise<FavoriteSyncResult> {
+    if (!this.getCred() && !this.isCompanionLoggedIn()) {
+      return {
+        ok: false,
+        favorited: !targetFavorited,
+        synced: false,
+        message: '请先登录 Apple Music'
+      }
+    }
+    const { id, isLibrary } = this.resolveSongMutationId(track)
+    if (!id) {
+      return {
+        ok: false,
+        favorited: !targetFavorited,
+        synced: false,
+        message: '缺少 Apple Music 曲目 ID'
+      }
+    }
+
+    const queryKey = isLibrary ? 'ids[library-songs]' : 'ids[songs]'
+    const favRes = await this.ampRequest('v1/me/favorites', {
+      method: targetFavorited ? 'POST' : 'DELETE',
+      query: { [queryKey]: id },
+      requireUser: true
+    })
+
+    let ok = favRes.ok
+    // Folia parity: fallback to ratings endpoint when Apple refuses favorites shape for library/upload tracks
+    const refusedShape = [400, 403, 404, 405, 422].includes(favRes.status)
+    if (!ok && (refusedShape || isLibrary)) {
+      const ratingPath = `v1/me/ratings/${isLibrary ? 'library-songs' : 'songs'}/${encodeURIComponent(id)}`
+      const ratingRes = await this.ampRequest(ratingPath, {
+        method: targetFavorited ? 'PUT' : 'DELETE',
+        body: targetFavorited ? { type: 'rating', attributes: { value: 1 } } : undefined,
+        requireUser: true
+      })
+      ok = ratingRes.ok || (!targetFavorited && ratingRes.status === 404)
+    }
+
+    if (!ok) {
+      return {
+        ok: false,
+        favorited: !targetFavorited,
+        synced: false,
+        message:
+          favRes.status === 401
+            ? 'Apple Music 登录已过期，请重新登录'
+            : `同步 Apple Music 喜爱状态失败（HTTP ${favRes.status || '网络异常'}）`
+      }
+    }
+
+    if (targetFavorited) {
+      this.favoriteTrackIds.add(id)
+      this.favoriteTrackIds.add(track.id)
+    } else {
+      this.favoriteTrackIds.delete(id)
+      this.favoriteTrackIds.delete(track.id)
+    }
+    this.ctx.emitLibraryChanged('apple')
+    return {
+      ok: true,
+      favorited: targetFavorited,
+      synced: true,
+      message: targetFavorited
+        ? '已点亮喜爱并同步至 Apple Music「喜爱的歌曲」'
+        : '已取消喜爱并从「喜爱的歌曲」移除'
+    }
+  }
+
+  /**
+   * Add a track to an Apple Music playlist (Folia `companionPlaylist.cjs` parity).
+   * Also supports adding into「资料库」(`am-library-songs`) and「喜爱的歌曲」(`isLikedPlaylist`).
+   */
+  async addTrackToPlaylist(playlist: Playlist, track: Track): Promise<PlaylistMutationResult> {
+    if (!this.getCred() && !this.isCompanionLoggedIn()) {
+      return { ok: false, synced: false, message: '请先登录 Apple Music' }
+    }
+    if (playlist.id === 'am-library-songs') {
+      const res = await this.toggleLikeTrack(track, true)
+      return { ok: res.ok, synced: res.synced, message: res.message }
+    }
+    if (playlist.isLikedPlaylist) {
+      const res = await this.toggleFavoriteTrack(track, true)
+      return { ok: res.ok, synced: res.synced, message: res.message }
+    }
+
+    const { id, isLibrary } = this.resolveSongMutationId(track)
+    if (!id) {
+      return { ok: false, synced: false, message: '无法获取有效的 Apple Music 曲目 ID' }
+    }
+
+    const path = `v1/me/library/playlists/${encodeURIComponent(playlist.id)}/tracks`
+    const res = await this.ampRequest(path, {
+      method: 'POST',
+      query: { representation: 'resources' },
+      body: {
+        data: [{ id, type: isLibrary ? 'library-songs' : 'songs' }]
+      },
+      requireUser: true
+    })
+    if (!res.ok) {
+      return {
+        ok: false,
+        synced: false,
+        message:
+          res.status === 401
+            ? 'Apple Music 登录已过期，请重新登录'
+            : res.status === 403 || res.status === 405
+              ? '该 Apple Music 歌单为只读或智能歌单，无法直接写入'
+              : `添加到 Apple Music 歌单失败（HTTP ${res.status || '网络异常'}）`
+      }
+    }
+    this.ctx.emitLibraryChanged('apple')
+    return { ok: true, synced: true, message: `已添加到 Apple Music 歌单「${playlist.title}」` }
+  }
+
+  /**
+   * Create a new editable playlist in the user's Apple Music Library.
+   */
+  async createPlaylist(title: string): Promise<CreatePlaylistResult> {
+    if (!this.getCred() && !this.isCompanionLoggedIn()) {
+      return { ok: false, message: '请先登录 Apple Music' }
+    }
+    const name = title.trim()
+    if (!name) {
+      return { ok: false, message: '歌单名称不能为空' }
+    }
+    const res = await this.ampRequest('v1/me/library/playlists', {
+      method: 'POST',
+      body: {
+        attributes: {
+          name
+        }
+      },
+      requireUser: true
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const createdRaw = (res.data as any)?.data?.[0]
+    const createdId = String(createdRaw?.id ?? '').trim()
+    if (!res.ok || !createdId) {
+      return {
+        ok: false,
+        message: `创建 Apple Music 歌单失败（HTTP ${res.status || '网络异常'}）`
+      }
+    }
+    this.ctx.emitLibraryChanged('apple')
+    return {
+      ok: true,
+      playlist: {
+        id: createdId,
+        source: 'apple',
+        title: String(createdRaw?.attributes?.name ?? name),
+        creator: this.getCred()?.profile?.nickname || 'Apple Music',
+        trackCount: 0,
+        canEdit: true
+      }
+    }
+  }
+
+  /**
+   * Apple Music playback runs inside the official WebView2 `music.apple.com` MusicKit JS session,
+   * so Apple servers natively sync Recently Played, play counts, and Replay without extra calls.
+   */
+  async scrobblePlay(): Promise<boolean> {
+    return this.isCompanionLoggedIn() || Boolean(this.getCred())
   }
 }

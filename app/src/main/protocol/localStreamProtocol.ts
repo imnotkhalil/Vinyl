@@ -150,6 +150,10 @@ export function mountLocalStreamProtocol(db: VinylDatabase, cache: DiskCache): v
           return new Response('Stream expired', { status: 404 })
         }
 
+        if (entry.customHandler) {
+          return entry.customHandler(request)
+        }
+
         if (entry.buffer) {
           const totalSize = entry.buffer.length
           const rangeHeader = request.headers.get('range')

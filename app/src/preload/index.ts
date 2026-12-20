@@ -174,11 +174,18 @@ const vinylAPI = {
     ipcRenderer.invoke('library:getLyrics', track, Boolean(fastCacheOnly)),
   recordPlay: (source: MusicSource, trackId: string): Promise<number> =>
     ipcRenderer.invoke('library:recordPlay', source, trackId),
+  scrobblePlay: (track: Track, playedSec: number, sourceId?: string): Promise<boolean> =>
+    ipcRenderer.invoke('library:scrobblePlay', track, playedSec, sourceId),
   toggleLikeTrack: (
     track: Track,
     targetLiked: boolean
   ): Promise<{ ok: boolean; liked: boolean; synced: boolean; message?: string }> =>
     ipcRenderer.invoke('library:toggleLikeTrack', track, targetLiked),
+  toggleFavoriteTrack: (
+    track: Track,
+    targetFavorited: boolean
+  ): Promise<{ ok: boolean; favorited: boolean; synced: boolean; message?: string }> =>
+    ipcRenderer.invoke('library:toggleFavoriteTrack', track, targetFavorited),
   toggleCollectAlbum: (
     album: Album,
     targetCollected: boolean
@@ -282,6 +289,7 @@ const vinylAPI = {
     partial: Partial<DesktopLyricsSettings>
   ): Promise<DesktopLyricsSettings> => ipcRenderer.invoke('lyrics:updateSettings', partial),
   sendRemoteCommand: (cmd: RemoteCommand): void => ipcRenderer.send('player:remoteCommand', cmd),
+  notifyRemoteNavReady: (navSeq: number): void => ipcRenderer.send('window:remoteNavReady', navSeq),
 
   // Event listeners
   onMaximizedChanged: (cb: (maximized: boolean) => void) => {
@@ -425,8 +433,17 @@ const vinylAPI = {
       ipcRenderer.removeListener('player:snapshot', handler)
     }
   },
-  onRemoteCommand: (cb: (cmd: RemoteCommand) => void) => {
-    const handler = (_e: unknown, cmd: RemoteCommand) => cb(cmd)
+  onRemoteCommand: (cb: (cmd: RemoteCommand, navSeq?: number) => void) => {
+    const handler = (
+      _e: unknown,
+      payload: RemoteCommand | { cmd: RemoteCommand; navSeq?: number }
+    ) => {
+      if (payload && typeof payload === 'object' && 'cmd' in payload) {
+        cb(payload.cmd, payload.navSeq)
+      } else {
+        cb(payload)
+      }
+    }
     ipcRenderer.on('player:remote-command', handler)
     return () => {
       ipcRenderer.removeListener('player:remote-command', handler)

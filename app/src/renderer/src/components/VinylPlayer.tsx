@@ -216,6 +216,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const toggleLyrics = useAppStore((s) => s.toggleLyrics)
   const openAlbum = useAppStore((s) => s.openAlbum)
   const openArtist = useAppStore((s) => s.openArtist)
+  const showToast = useAppStore((s) => s.showToast)
 
   const [zenHidden, setZenHidden] = useState(false)
   const [cinemaBarsHidden, setCinemaBarsHidden] = useState(false)
@@ -1461,7 +1462,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                       </label>
 
                       <label className="player-pop-sfx-row">
-                        <span>切歌淡入淡出 ({dsp.crossfadeDurationSec.toFixed(1)}s)</span>
+                        <span>音乐智能过渡 ({dsp.crossfadeDurationSec.toFixed(1)}s)</span>
                         <input
                           type="checkbox"
                           checked={dsp.crossfadeEnabled}
@@ -1561,7 +1562,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
           </div>
         )}
 
-        {/* Bottom-Right Trigger Row: Optional Sleep Countdown Pill + Appearance + Audio Console */}
+        {/* Bottom-Right Trigger Row: Optional Sleep Countdown Pill + Smart Transition + Appearance + Audio Console */}
         <div className="player-br-btn-row">
           {sleepTimer.mode !== 'off' && (
             <button
@@ -1578,6 +1579,32 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
               <span>{sleepBadgeText}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            className={`glass-circle-btn ${dsp.crossfadeEnabled ? 'active' : ''}`}
+            onClick={() => {
+              const next = !dsp.crossfadeEnabled
+              void updateAudioDsp({ crossfadeEnabled: next })
+              showToast(
+                next
+                  ? `音乐智能过渡已开启（${dsp.crossfadeDurationSec.toFixed(1)}s 无缝衔接）`
+                  : '音乐智能过渡已关闭'
+              )
+            }}
+            title={
+              dsp.crossfadeEnabled
+                ? `音乐智能过渡已开启（${dsp.crossfadeDurationSec.toFixed(1)}s，点击关闭）`
+                : '开启音乐智能过渡（切歌无缝平滑衔接）'
+            }
+            aria-label="音乐智能过渡"
+            aria-pressed={dsp.crossfadeEnabled}
+            style={{
+              background: dsp.crossfadeEnabled ? 'rgba(255,255,255,0.26)' : undefined
+            }}
+          >
+            <AudioWaveform size={17} />
+          </button>
 
           <button
             className={`glass-circle-btn ${rightPopover === 'appearance' ? 'active' : ''}`}

@@ -1,6 +1,6 @@
 {
   "name": "vinyl-player",
-  "version": "1.4.4",
+  "version": "1.4.5",
   "description": "Immersive desktop vinyl music player for Local, NetEase Cloud Music, QQ Music, and Kugou Music",
   "main": "./out/main/index.js",
   "author": "Vinyl",
@@ -43,5 +43,8 @@
     "typescript": "^5.9.0",
     "vite": "^8.4.0",
     "vitest": "^5.1.2"
+  },
+  "optionalDependencies": {
+    "@lox-audioserver/node-librespot": "^0.5.1"
   }
 }

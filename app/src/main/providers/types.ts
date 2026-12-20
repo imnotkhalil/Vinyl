@@ -39,6 +39,13 @@ export interface LikeSyncResult {
   message?: string
 }
 
+export interface FavoriteSyncResult {
+  ok: boolean
+  favorited: boolean
+  synced: boolean
+  message?: string
+}
+
 export interface CollectAlbumResult {
   ok: boolean
   collected: boolean
@@ -59,9 +66,11 @@ export interface MusicProvider {
   getExploreFeed?(refreshSeed?: number): Promise<ExploreFeed>
   getGuessYouLikeBatch?(excludeSongIds: string[]): Promise<Track[]>
   toggleLikeTrack?(track: Track, targetLiked: boolean): Promise<LikeSyncResult>
+  toggleFavoriteTrack?(track: Track, targetFavorited: boolean): Promise<FavoriteSyncResult>
   toggleCollectAlbum?(album: Album, targetCollected: boolean): Promise<CollectAlbumResult>
   addTrackToPlaylist?(playlist: Playlist, track: Track): Promise<PlaylistMutationResult>
   createPlaylist?(title: string): Promise<CreatePlaylistResult>
+  scrobblePlay?(track: Track, playedSec: number, sourceId?: string): Promise<boolean>
 }
 
 export interface OnlineMusicProvider extends MusicProvider {

@@ -124,7 +124,16 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     setExplicitlyHidden(isWindowExplicitlyHidden())
-    return subscribeExplicitWindowHidden(setExplicitlyHidden)
+    const unsub = subscribeExplicitWindowHidden(setExplicitlyHidden)
+    const onForceWake = () => {
+      setExplicitlyHidden(false)
+      setDeepBackground(false)
+    }
+    window.addEventListener('vinyl:force-wake', onForceWake)
+    return () => {
+      unsub()
+      window.removeEventListener('vinyl:force-wake', onForceWake)
+    }
   }, [])
 
   // Deep Background Hibernation: ONLY when explicitly minimized or hidden to tray for >=2.2s (never on Alt-Tab!)
@@ -176,50 +185,64 @@ export const App: React.FC = () => {
     const prev = transitionState.lastView
     const prevSlot = upperSlotOf(prev)
     const nextSlot = upperSlotOf(activeView)
-    const nextExitShelf = prev !== 'shelf' && activeView === 'shelf' ? prev : null
-    const nextExitCollage =
-      (prev === 'albumDetail' ||
-        prev === 'playlistDetail' ||
-        prev === 'artistDetail' ||
-        prev === 'player') &&
-      activeView === 'collage'
-        ? prev
-        : null
-    const nextExitSearch =
-      (prev === 'albumDetail' ||
-        prev === 'playlistDetail' ||
-        prev === 'artistDetail' ||
-        prev === 'player') &&
-      activeView === 'search'
-        ? prev
-        : null
-    const crossUpper = prevSlot !== null && nextSlot !== null && prevSlot !== nextSlot
-    const nextOutgoingUpperSlot = crossUpper ? prevSlot : null
-    const nextOutgoingUpperRole = crossUpper
-      ? viewStack.includes(prev)
-        ? 'under'
-        : 'exiting'
-      : null
-    const nextNoEnterSlot =
-      crossUpper && nextOutgoingUpperRole === 'exiting'
-        ? nextSlot
-        : nextSlot !== null && nextSlot === transitionState.noEnterSlot
-          ? transitionState.noEnterSlot
+    if (instantUpperReveal) {
+      // Dynamic Island direct jump: instantly replace any previous overlay without ghosting or exit animations
+      setTransitionState({
+        lastView: activeView,
+        exitingToShelf: null,
+        exitingToCollage: null,
+        exitingToSearch: null,
+        outgoingUpperSlot: null,
+        outgoingUpperRole: null,
+        noEnterSlot: nextSlot,
+        artistEnterGen: transitionState.artistEnterGen
+      })
+    } else {
+      const nextExitShelf = prev !== 'shelf' && activeView === 'shelf' ? prev : null
+      const nextExitCollage =
+        (prev === 'albumDetail' ||
+          prev === 'playlistDetail' ||
+          prev === 'artistDetail' ||
+          prev === 'player') &&
+        activeView === 'collage'
+          ? prev
           : null
-    const nextArtistEnterGen =
-      activeView === 'artistDetail' && prev !== 'artistDetail' && nextNoEnterSlot !== 'artist'
-        ? transitionState.artistEnterGen + 1
-        : transitionState.artistEnterGen
-    setTransitionState({
-      lastView: activeView,
-      exitingToShelf: nextExitShelf,
-      exitingToCollage: nextExitCollage,
-      exitingToSearch: nextExitSearch,
-      outgoingUpperSlot: nextOutgoingUpperSlot,
-      outgoingUpperRole: nextOutgoingUpperRole,
-      noEnterSlot: nextNoEnterSlot,
-      artistEnterGen: nextArtistEnterGen
-    })
+      const nextExitSearch =
+        (prev === 'albumDetail' ||
+          prev === 'playlistDetail' ||
+          prev === 'artistDetail' ||
+          prev === 'player') &&
+        activeView === 'search'
+          ? prev
+          : null
+      const crossUpper = prevSlot !== null && nextSlot !== null && prevSlot !== nextSlot
+      const nextOutgoingUpperSlot = crossUpper ? prevSlot : null
+      const nextOutgoingUpperRole = crossUpper
+        ? viewStack.includes(prev)
+          ? 'under'
+          : 'exiting'
+        : null
+      const nextNoEnterSlot =
+        crossUpper && nextOutgoingUpperRole === 'exiting'
+          ? nextSlot
+          : nextSlot !== null && nextSlot === transitionState.noEnterSlot
+            ? transitionState.noEnterSlot
+            : null
+      const nextArtistEnterGen =
+        activeView === 'artistDetail' && prev !== 'artistDetail' && nextNoEnterSlot !== 'artist'
+          ? transitionState.artistEnterGen + 1
+          : transitionState.artistEnterGen
+      setTransitionState({
+        lastView: activeView,
+        exitingToShelf: nextExitShelf,
+        exitingToCollage: nextExitCollage,
+        exitingToSearch: nextExitSearch,
+        outgoingUpperSlot: nextOutgoingUpperSlot,
+        outgoingUpperRole: nextOutgoingUpperRole,
+        noEnterSlot: nextNoEnterSlot,
+        artistEnterGen: nextArtistEnterGen
+      })
+    }
   }
 
   const {

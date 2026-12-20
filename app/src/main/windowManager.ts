@@ -179,6 +179,12 @@ export class WindowManager {
   private islandSnapTimer: NodeJS.Timeout | null = null
   private islandDragTimer: NodeJS.Timeout | null = null
   private islandDragOffset: { x: number; y: number } | null = null
+  private remoteNavSeq = 0
+  private pendingRemoteNav: {
+    seq: number
+    reveal: () => void
+    timer: NodeJS.Timeout
+  } | null = null
   private lastIslandLyrics: IslandLyricsPayload = {
     lines: [],
     showTranslation: true,
@@ -320,10 +326,20 @@ export class WindowManager {
   }
 
   showMainWindow(): void {
-    if (!this.mainWindow) return
+    if (!this.mainWindow || this.mainWindow.isDestroyed()) return
     if (this.mainWindow.isMinimized()) this.mainWindow.restore()
     this.mainWindow.show()
+    if (this.mainWindow.getOpacity() < 1) this.mainWindow.setOpacity(1)
     this.mainWindow.focus()
+  }
+
+  confirmRemoteNavReady(seq: number): void {
+    const pending = this.pendingRemoteNav
+    if (!pending) return
+    if (seq > 0 && seq !== pending.seq) return
+    this.pendingRemoteNav = null
+    clearTimeout(pending.timer)
+    pending.reveal()
   }
 
   toggleMiniWidget(): boolean {
@@ -958,21 +974,50 @@ export class WindowManager {
     }
     if (cmd === 'openAlbum' || cmd === 'openPlayer' || cmd === 'openArtist') {
       const win = this.mainWindow
-      const wasHiddenOrMinimized =
-        !win || win.isDestroyed() || !win.isVisible() || win.isMinimized()
-      if (win && !win.isDestroyed() && wasHiddenOrMinimized) {
-        // Hide DWM cached pre-minimize frame (e.g. Home Shelf) while Chromium wakes and paints the target view
+      if (!win || win.isDestroyed()) return
+
+      if (this.pendingRemoteNav) {
+        clearTimeout(this.pendingRemoteNav.timer)
+        this.pendingRemoteNav = null
+      }
+
+      const wasHiddenOrMinimized = !win.isVisible() || win.isMinimized()
+      const wasUnfocused = !win.isFocused()
+
+      if (wasHiddenOrMinimized) {
+        const seq = ++this.remoteNavSeq
+        const reveal = () => {
+          if (!this.mainWindow || this.mainWindow.isDestroyed()) return
+          this.mainWindow.setOpacity(1)
+          this.mainWindow.show()
+          this.mainWindow.focus()
+        }
         win.setOpacity(0)
-        win.webContents.send('player:remote-command', cmd)
-        this.showMainWindow()
-        setTimeout(() => {
-          if (this.mainWindow && !this.mainWindow.isDestroyed()) {
-            this.mainWindow.setOpacity(1)
+        if (win.isMinimized()) win.restore()
+        win.showInactive()
+        win.webContents.send('player:remote-command', { cmd, navSeq: seq })
+        const timer = setTimeout(() => {
+          if (this.pendingRemoteNav?.seq === seq) {
+            this.pendingRemoteNav = null
+            reveal()
           }
-        }, 140)
+        }, 420)
+        this.pendingRemoteNav = { seq, reveal, timer }
+      } else if (wasUnfocused) {
+        const seq = ++this.remoteNavSeq
+        const reveal = () => {
+          this.showMainWindow()
+        }
+        win.webContents.send('player:remote-command', { cmd, navSeq: seq })
+        const timer = setTimeout(() => {
+          if (this.pendingRemoteNav?.seq === seq) {
+            this.pendingRemoteNav = null
+            reveal()
+          }
+        }, 240)
+        this.pendingRemoteNav = { seq, reveal, timer }
       } else {
-        this.mainWindow?.webContents.send('player:remote-command', cmd)
-        this.showMainWindow()
+        win.webContents.send('player:remote-command', { cmd, navSeq: 0 })
       }
       return
     }

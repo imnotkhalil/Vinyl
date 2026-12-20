@@ -12,7 +12,8 @@ import {
   Repeat1,
   Shuffle,
   SkipBack,
-  SkipForward
+  SkipForward,
+  Star
 } from 'lucide-react'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
@@ -104,6 +105,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   const seekTo = useAppStore((s) => s.seekTo)
   const cyclePlaybackMode = useAppStore((s) => s.cyclePlaybackMode)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
+  const toggleFavoriteTrack = useAppStore((s) => s.toggleFavoriteTrack)
   const openPlaylistPicker = useAppStore((s) => s.openPlaylistPicker)
   const setShowQueueDrawer = useAppStore((s) => s.setShowQueueDrawer)
 
@@ -219,17 +221,43 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
         onMouseEnter={handlePlayerDockEnter}
         onMouseLeave={handlePlayerDockLeave}
       >
-        {/* Floating Upper Mini Action Pill: Heart | Add to Playlist | Unified Mode (Shuffle/Repeat) */}
+        {/* Floating Upper Mini Action Pill: Heart | (AM Star) | Add to Playlist | Unified Mode (Shuffle/Repeat) */}
         <div className={`player-upper-pill ${isExpanded ? 'visible' : ''}`}>
           <button
             className={`upper-pill-btn ${currentTrack?.liked ? 'liked' : ''}`}
             onClick={() => {
               if (currentTrack) void toggleLikeTrack(currentTrack)
             }}
-            title={currentTrack?.liked ? '已喜欢' : '喜欢'}
+            title={
+              currentTrack?.source === 'apple'
+                ? currentTrack.liked
+                  ? '已在 Apple Music 资料库（点击移出）'
+                  : '同步添加到 Apple Music 资料库'
+                : currentTrack?.liked
+                  ? '已喜欢'
+                  : '喜欢'
+            }
           >
             <Heart size={15} fill={currentTrack?.liked ? 'currentColor' : 'none'} />
           </button>
+
+          {currentTrack?.source === 'apple' && (
+            <button
+              className={`upper-pill-btn ${currentTrack.favorited ? 'liked' : ''}`}
+              style={currentTrack.favorited ? { color: '#fa2d48' } : undefined}
+              onClick={() => {
+                void toggleFavoriteTrack(currentTrack)
+              }}
+              title={
+                currentTrack.favorited
+                  ? '已喜爱（同步于 Apple Music「喜爱的歌曲」，点击取消）'
+                  : '喜爱（同步至 Apple Music「喜爱的歌曲」歌单）'
+              }
+              aria-label="Apple Music 喜爱"
+            >
+              <Star size={15} fill={currentTrack.favorited ? 'currentColor' : 'none'} />
+            </button>
+          )}
 
           <button
             className="upper-pill-btn"

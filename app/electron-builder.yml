@@ -17,17 +17,23 @@ files:
   - out/**/*
   - package.json
   - "!node_modules/node-windows/**"
+  - "!node_modules/@lox-audioserver/node-librespot/prebuilds/linux-*/**"
+  - "!node_modules/@lox-audioserver/node-librespot/src/**"
+  - "!node_modules/@lox-audioserver/node-librespot/scripts/**"
   - "!node_modules/**/{README.md,README,readme.md,CHANGELOG.md,LICENSE,LICENSE.txt,*.map}"
   - "!node_modules/**/{test,tests,__tests__,example,examples,docs}/**"
 asarUnpack:
   - out/main/sql-wasm.wasm
   - node_modules/sql.js/dist/sql-wasm.wasm
+  - node_modules/@lox-audioserver/node-librespot/prebuilds/**
 mac:
   icon: build/icon.png
   category: public.app-category.music
   minimumSystemVersion: "13.0"
   target: dmg
   artifactName: "${productName}-${version}-mac-${arch}.${ext}"
+  singleArchFiles: "**/librespot_addon.node"
+  x64ArchFiles: "**/librespot_addon.node"
   # Local builds only. A distribution build needs a Developer ID and notarization.
   identity: "-"
   hardenedRuntime: false

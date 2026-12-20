@@ -285,6 +285,7 @@ interface AppState {
   resetLyricOffset: () => void
   cyclePlaybackMode: () => void
   toggleLikeTrack: (track: Track) => Promise<void>
+  toggleFavoriteTrack: (track: Track) => Promise<void>
   toggleCollectAlbum: (album: Album) => Promise<void>
   openPlaylistPicker: (track: Track) => void
   closePlaylistPicker: () => void
@@ -746,6 +747,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         onPlayThresholdReached: (track) => {
           void window.vinylAPI?.recordPlay(track.source, track.id)
           const st = get()
+          if (st.settings.cloudPlayHistorySync !== false) {
+            const reportSec = Math.max(
+              15,
+              Math.round(track.duration || Math.max(30, st.currentTime))
+            )
+            const sourceId = st.selectedPlaylist?.id || track.albumId
+            void window.vinylAPI?.scrobblePlay(track, reportSec, sourceId)
+          }
           const targetSource = st.guessRadioMode && st.guessRadioSource ? st.guessRadioSource : st.activeSource
           const curFeed = st.spaces[targetSource]?.exploreFeed
           if (!curFeed || curFeed.guessYouLike.length >= 150) return
@@ -915,7 +924,20 @@ export const useAppStore = create<AppState>((set, get) => ({
       void get().refreshAuthStatuses()
       void get().refreshSource(source)
     })
-    window.vinylAPI.onRemoteCommand((cmd) => {
+    window.vinylAPI.onRemoteCommand((cmd, navSeq) => {
+      const ackAfterPaint = () => {
+        if (typeof navSeq === 'number' && navSeq > 0) {
+          requestAnimationFrame(() => {
+            requestAnimationFrame(() => {
+              window.vinylAPI?.notifyRemoteNavReady?.(navSeq)
+              setTimeout(() => set({ instantUpperReveal: false }), 160)
+            })
+          })
+        } else {
+          setTimeout(() => set({ instantUpperReveal: false }), 220)
+        }
+      }
+
       if (cmd === 'toggle') void get().togglePlayPause()
       else if (cmd === 'play') {
         if (!get().isPlaying) void get().togglePlayPause()
@@ -927,6 +949,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const cur = get().currentTrack
         if (cur) void get().toggleLikeTrack(cur)
       } else if (cmd === 'openPlayer') {
+        window.dispatchEvent(new CustomEvent('vinyl:force-wake'))
         if (get().currentTrack) {
           set({
             instantUpperReveal: true,
@@ -936,9 +959,10 @@ export const useAppStore = create<AppState>((set, get) => ({
             playlistPickerTrack: null
           })
           get().openPlayerView()
-          setTimeout(() => set({ instantUpperReveal: false }), 260)
         }
+        ackAfterPaint()
       } else if (cmd === 'openAlbum') {
+        window.dispatchEvent(new CustomEvent('vinyl:force-wake'))
         const cur = get().currentTrack
         if (cur) {
           set({
@@ -966,9 +990,10 @@ export const useAppStore = create<AppState>((set, get) => ({
               collectedTrackCount: 0
             }
           )
-          setTimeout(() => set({ instantUpperReveal: false }), 260)
         }
+        ackAfterPaint()
       } else if (cmd === 'openArtist') {
+        window.dispatchEvent(new CustomEvent('vinyl:force-wake'))
         const cur = get().currentTrack
         if (cur) {
           set({
@@ -991,8 +1016,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           }
           void get().openArtist(cur.source, primaryArtist, hintMid, get().playerPalette)
-          setTimeout(() => set({ instantUpperReveal: false }), 260)
         }
+        ackAfterPaint()
       }
     })
 
@@ -2445,6 +2470,66 @@ export const useAppStore = create<AppState>((set, get) => ({
     } catch {
       applyLikedState(prevLiked)
       get().showToast('同步收藏失败，请稍后重试')
+    }
+  },
+
+  toggleFavoriteTrack: async (track: Track) => {
+    if (!window.vinylAPI) return
+    const prevFav = Boolean(track.favorited)
+    const targetFav = !prevFav
+
+    const applyFavState = (favVal: boolean) => {
+      const patch = (t: Track) =>
+        t.id === track.id && t.source === track.source ? { ...t, favorited: favVal } : t
+      set((s) => ({
+        selectedAlbum: s.selectedAlbum
+          ? { ...s.selectedAlbum, tracks: s.selectedAlbum.tracks?.map(patch) }
+          : null,
+        selectedPlaylistTracks: s.selectedPlaylistTracks.map(patch),
+        selectedArtist: s.selectedArtist
+          ? { ...s.selectedArtist, hotTracks: s.selectedArtist.hotTracks.map(patch) }
+          : null,
+        queue: s.queue.map(patch),
+        currentTrack:
+          s.currentTrack?.id === track.id && s.currentTrack?.source === track.source
+            ? { ...s.currentTrack, favorited: favVal }
+            : s.currentTrack,
+        searchResult: s.searchResult
+          ? { ...s.searchResult, tracks: s.searchResult.tracks.map(patch) }
+          : null,
+        spaces: (() => {
+          const sp = s.spaces[track.source]
+          if (!sp?.exploreFeed) return s.spaces
+          return {
+            ...s.spaces,
+            [track.source]: {
+              ...sp,
+              exploreFeed: {
+                ...sp.exploreFeed,
+                guessYouLike: sp.exploreFeed.guessYouLike.map(patch),
+                daily30: sp.exploreFeed.daily30.map(patch),
+                top30Days: sp.exploreFeed.top30Days.map(patch),
+                similarTracks: sp.exploreFeed.similarTracks.map(patch)
+              }
+            }
+          }
+        })()
+      }))
+    }
+
+    applyFavState(targetFav)
+    try {
+      const res = await window.vinylAPI.toggleFavoriteTrack(track, targetFav)
+      if (!res.ok) {
+        applyFavState(prevFav)
+        get().showToast(res.message || '同步喜爱失败，请检查账号登录状态')
+        return
+      }
+      applyFavState(res.favorited)
+      if (res.message) get().showToast(res.message)
+    } catch {
+      applyFavState(prevFav)
+      get().showToast('同步喜爱失败，请稍后重试')
     }
   },
 

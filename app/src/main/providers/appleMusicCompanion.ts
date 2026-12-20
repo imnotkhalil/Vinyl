@@ -540,23 +540,47 @@ export class AppleMusicCompanion {
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async apiCall(path: string, query: Record<string, string | number> = {}): Promise<any> {
+    const res = await this.apiRequest(path, query)
+    if (!res.ok) return null
+    return res.data
+  }
+
+  /**
+   * Full-featured authenticated MusicKit API request supporting GET / POST / PUT / DELETE + JSON body,
+   * returning HTTP status & parsed payload (matching Folia's companionFavorites / companionPlaylist).
+   */
+  async apiRequest(
+    path: string,
+    query: Record<string, string | number> = {},
+    fetchOptions?: { method?: string; body?: string }
+  ): Promise<{ ok: boolean; status: number; data: unknown }> {
     const cleanPath = path.replace(/^\/+/, '')
     const res = await this.evaluateInMusicPage<{ ok: boolean; status: number; data: unknown }>(
       `(async () => {
         ${HELPER_SCRIPT_HEADER}
         if (!callApi) return { ok: false, status: 0, data: null };
         try {
-          const r = await callApi(${JSON.stringify(cleanPath)}, ${JSON.stringify(query)});
+          const opts = ${fetchOptions ? JSON.stringify({ fetchOptions }) : 'undefined'};
+          const r = opts
+            ? await callApi(${JSON.stringify(cleanPath)}, ${JSON.stringify(query)}, opts)
+            : await callApi(${JSON.stringify(cleanPath)}, ${JSON.stringify(query)});
           const st = Number(r && r.status || 200);
-          return { ok: st < 400, status: st, data: r ? r.data : null };
+          const hasErrors = Boolean(
+            (r && r.data && Array.isArray(r.data.errors) && r.data.errors.length > 0) ||
+            (r && Array.isArray(r.errors) && r.errors.length > 0)
+          );
+          return { ok: st >= 200 && st < 300 && !hasErrors, status: st, data: r ? r.data : null };
         } catch (e) {
-          return { ok: false, status: 500, data: null };
+          const st = Number((e && (e.status || (e.response && e.response.status) || (e.data && e.data.status))) || 0);
+          return { ok: false, status: Number.isFinite(st) ? st : 0, data: null };
         }
       })()`,
-      18_000
+      20_000
     )
-    if (!res.ok || !res.data || !res.data.ok) return null
-    return res.data.data
+    if (!res.ok || !res.data) {
+      return { ok: false, status: 0, data: null }
+    }
+    return res.data
   }
 
   private stopPoller(): void {

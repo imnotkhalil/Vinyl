@@ -53,10 +53,10 @@ const WEB_LOGIN_COPY: Partial<
   Record<OnlineSource, { badge: string; title: string; subtitle: string; note: string }>
 > = {
   spotify: {
-    badge: '全屏官方网页登录',
+    badge: '系统浏览器 OAuth 2.0 授权',
     title: '登录 Spotify',
-    subtitle: '点击下方按钮全屏打开 Spotify 官方登录页，完成认证后自动捕获会话并同步收藏与歌单。',
-    note: '提示：请确保当前网络环境可正常访问 open.spotify.com，凭证仅使用 Windows DPAPI 加密存于本机。'
+    subtitle: '将在系统默认浏览器中打开 Spotify 官方授权页，无需重复输入密码，同意后自动回调并同步歌单、喜欢与专辑。',
+    note: '提示：支持个人 / Family Premium 完整音频播放，令牌仅加密存于本机。'
   },
   qishui: {
     badge: '全屏官方网页登录',
@@ -945,7 +945,11 @@ export const AuthModal: React.FC = () => {
                 <div className="source-hub-actions">
                   <button
                     className="source-hub-btn primary"
-                    disabled={fallbackBusySource === selectedSource && selectedSource !== 'apple'}
+                    disabled={
+                      fallbackBusySource === selectedSource &&
+                      selectedSource !== 'apple' &&
+                      selectedSource !== 'spotify'
+                    }
                     onClick={() => void handleWebFallback()}
                   >
                     {fallbackBusySource === selectedSource ? (
@@ -957,8 +961,12 @@ export const AuthModal: React.FC = () => {
                       {fallbackBusySource === selectedSource
                         ? selectedSource === 'apple'
                           ? '登录中（点击置顶窗口）'
-                          : '等待全屏官网登录...'
-                        : '全屏打开官网登录'}
+                          : selectedSource === 'spotify'
+                            ? '等待浏览器授权（点击重试）'
+                            : '等待全屏官网登录...'
+                        : selectedSource === 'spotify'
+                          ? '在系统浏览器中授权登录'
+                          : '全屏打开官网登录'}
                     </span>
                   </button>
                 </div>
@@ -1244,7 +1252,9 @@ export const AuthModal: React.FC = () => {
                       <RefreshCw size={13} />
                       <span>刷新二维码</span>
                     </button>
-                    {selectedSource !== 'bodian' && (
+                    {selectedSource !== 'bodian' &&
+                      selectedSource !== 'kugou' &&
+                      selectedSource !== 'kugou_lite' && (
                       <button
                         className="source-hub-btn"
                         disabled={fallbackBusySource === selectedSource}

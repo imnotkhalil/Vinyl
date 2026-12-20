@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, FolderPlus, Heart, ListMusic, Loader2, Plus, RefreshCw, X } from 'lucide-react'
+import { Check, FolderPlus, Heart, ListMusic, Loader2, Plus, RefreshCw, Star, X } from 'lucide-react'
 import type { MusicSource, Playlist, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { CoverArt } from './CoverArt'
@@ -281,14 +281,25 @@ export const AddToPlaylistModal: React.FC = () => {
                           <CoverArt src={pl.coverUrl} alt={pl.title} thumb />
                         ) : (
                           <div className="playlist-picker-row-fallback">
-                            {pl.isLikedPlaylist ? <Heart size={15} /> : <ListMusic size={15} />}
+                            {pl.isLikedPlaylist ? (
+                              pl.source === 'apple' ? <Star size={15} /> : <Heart size={15} />
+                            ) : (
+                              <ListMusic size={15} />
+                            )}
                           </div>
                         )}
                       </div>
                       <div className="playlist-picker-row-info">
                         <div className="playlist-picker-row-title">{pl.title}</div>
                         <div className="playlist-picker-row-sub">
-                          {pl.trackCount} 首{pl.isLikedPlaylist ? ' · 我喜欢' : ''}
+                          {pl.trackCount} 首
+                          {pl.isLikedPlaylist
+                            ? pl.source === 'apple'
+                              ? ' · 喜爱歌单'
+                              : ' · 我喜欢'
+                            : pl.id === 'am-library-songs'
+                              ? ' · 资料库'
+                              : ''}
                         </div>
                       </div>
                       <span className={`playlist-picker-row-badge ${isAdded ? 'done' : ''}`}>

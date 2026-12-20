@@ -15,8 +15,7 @@ import type {
   CacheStats,
   CollageDriftDirection,
   GlassColorMode,
-  ThemeMode,
-  VinylMaterial
+  ThemeMode
 } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import {
@@ -43,13 +42,6 @@ const QUALITY_OPTIONS: Array<{ id: AudioQuality; label: string; desc: string }> 
   { id: 'hires', label: 'Hi-Res', desc: '母带高解析' }
 ]
 
-const MATERIAL_OPTIONS: Array<{ id: VinylMaterial; label: string }> = [
-  { id: 'tinted', label: '封面自动彩胶' },
-  { id: 'splatter', label: '封面多彩胶片' },
-  { id: 'classic', label: '经典纯黑胶' },
-  { id: 'frosted', label: '水晶 CD 盘' }
-]
-
 function shortcut(value: string): string {
   if (!window.vinylAPI?.isMac) return value
   return value.replace('CommandOrControl+', '⌘').replace('Control+', '⌃').replace('Command+', '⌘')
@@ -62,7 +54,6 @@ export const SettingsDrawer: React.FC = () => {
 
   const setShowSettings = useAppStore((s) => s.setShowSettings)
   const setAudioQuality = useAppStore((s) => s.setAudioQuality)
-  const setVinylMaterial = useAppStore((s) => s.setVinylMaterial)
   const previewSettings = useAppStore((s) => s.previewSettings)
   const updateSettings = useAppStore((s) => s.updateSettings)
   const showToast = useAppStore((s) => s.showToast)
@@ -191,27 +182,6 @@ export const SettingsDrawer: React.FC = () => {
                 >
                   <div style={{ fontSize: 13, fontWeight: 600 }}>{q.label}</div>
                   <div className="settings-sub-meta">{q.desc}</div>
-                </button>
-              )
-            })}
-          </div>
-        </section>
-
-        {/* 4. Default Vinyl Material */}
-        <section>
-          <h4 className="settings-section-title" style={{ marginBottom: 10 }}>
-            默认黑胶唱片材质
-          </h4>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-            {MATERIAL_OPTIONS.map((m) => {
-              const active = settings.vinylMaterial === m.id
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => void setVinylMaterial(m.id)}
-                  className={`settings-opt-chip ${active ? 'active' : ''}`}
-                >
-                  {m.label}
                 </button>
               )
             })}
@@ -459,6 +429,53 @@ export const SettingsDrawer: React.FC = () => {
                       )
                     })}
                   </div>
+                </div>
+              </>
+            )
+          })()}
+        </section>
+
+        {/* 4.46 Cloud Play History Sync (NetEase Cloud Music scrobble + Apple Music native MusicKit) */}
+        <section>
+          {(() => {
+            const syncEnabled = settings.cloudPlayHistorySync !== false
+            const syncOptions = [
+              { id: true, label: '同步至账号记录' },
+              { id: false, label: '仅保存在本地' }
+            ] as const
+            return (
+              <>
+                <div className="settings-section-head">
+                  <h4 className="settings-section-title">听歌记录云端同步</h4>
+                  <span className="settings-pill-badge">
+                    {syncEnabled ? '已开启（网易云 · AM）' : '已关闭'}
+                  </span>
+                </div>
+                <div className="btn-mat-panel">
+                  <div
+                    className="btn-mat-tier-grid"
+                    style={{ gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' }}
+                  >
+                    {syncOptions.map((opt) => {
+                      const active = syncEnabled === opt.id
+                      return (
+                        <button
+                          key={String(opt.id)}
+                          type="button"
+                          onClick={() =>
+                            void updateSettings({ cloudPlayHistorySync: opt.id })
+                          }
+                          className={`btn-mat-tier-chip ${active ? 'active' : ''}`}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <p className="settings-hint" style={{ marginTop: 8, marginBottom: 0 }}>
+                    网易云音乐播满 30 秒（或过半）自动上报打卡，同步「最近播放」「听歌排行」与听歌量；Apple
+                    Music 通过官方 MusicKit 播放引擎自动原生同步至账号与 Replay。
+                  </p>
                 </div>
               </>
             )

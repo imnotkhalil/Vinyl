@@ -3,6 +3,7 @@ import React, { useEffect } from 'react'
 const GLASS_SURFACE_SELECTOR = [
   '.floating-back-btn',
   '.glass-circle-btn',
+  '.morph-play-circle',
   '.shelf-collage-btn',
   '.cf-ghost-icon-btn',
   '.cf-center-play',

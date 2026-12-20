@@ -155,6 +155,9 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle('window:showMain', () => {
     windowManager.showMainWindow()
   })
+  ipcMain.on('window:remoteNavReady', (_e, seq: number) => {
+    windowManager.confirmRemoteNavReady(Number(seq) || 0)
+  })
 
   // ---- Local Library & Folders ----
   ipcMain.handle('local:getFolders', () => registry.local.getFolders())
@@ -486,6 +489,20 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle('library:recordPlay', (_e, source: MusicSource, trackId: string) => {
     return db.incrementPlayCount(source, trackId)
   })
+  ipcMain.handle(
+    'library:scrobblePlay',
+    async (_e, track: Track, playedSec: number, sourceId?: string) => {
+      const settings = db.getSettings()
+      if (settings.cloudPlayHistorySync === false) return false
+      const provider = registry.get(track.source)
+      if (!provider.scrobblePlay) return false
+      try {
+        return await provider.scrobblePlay(track, playedSec, sourceId)
+      } catch {
+        return false
+      }
+    }
+  )
   ipcMain.handle('library:toggleLikeTrack', async (_e, track: Track, targetLiked: boolean) => {
     if (track.source === 'local') {
       const next = db.toggleLocalTrackLike(track.id)
@@ -502,6 +519,18 @@ export function registerIpcHandlers(deps: {
       return provider.toggleLikeTrack(track, targetLiked)
     }
     return { ok: false, liked: !targetLiked, synced: false, message: '当前音源暂不支持同步点赞' }
+  })
+  ipcMain.handle('library:toggleFavoriteTrack', async (_e, track: Track, targetFavorited: boolean) => {
+    const provider = registry.get(track.source)
+    if (provider.toggleFavoriteTrack) {
+      return provider.toggleFavoriteTrack(track, targetFavorited)
+    }
+    return {
+      ok: false,
+      favorited: !targetFavorited,
+      synced: false,
+      message: '当前音源暂不支持喜爱（星标）同步'
+    }
   })
   ipcMain.handle('library:toggleCollectAlbum', async (_e, album: Album, targetCollected: boolean) => {
     const provider = registry.get(album.source)

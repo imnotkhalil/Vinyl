@@ -130,9 +130,85 @@ function parseLegacyCookieString(cookieStr: string): Record<string, string> {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function isDeviceVerificationRequired(body: any): boolean {
-  const code = Number(body?.errcode ?? body?.error_code)
-  const msg = String(body?.error ?? body?.error_msg ?? body?.msg ?? '')
+  if (!body || typeof body !== 'object') return false
+  const code = Number(body?.errcode ?? body?.error_code ?? body?.data?.errcode ?? body?.data?.error_code)
+  const msg = String(body?.error ?? body?.error_msg ?? body?.msg ?? body?.data?.msg ?? '')
   return code === 20028 || msg.includes('本次请求需要验证')
+}
+
+export interface KugouApiError extends Error {
+  operation: string
+  status?: number
+  errorCode?: number | string
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function extractAnswerBody(error: unknown): any {
+  if (!error || typeof error !== 'object' || error instanceof Error) return null
+  const answer = error as { body?: unknown }
+  if (answer.body && typeof answer.body === 'object') return answer.body
+  return answer
+}
+
+export function isKugouAuthExpiredError(error: unknown): boolean {
+  const code = Number(
+    (error as { errorCode?: unknown })?.errorCode ??
+      extractAnswerBody(error)?.error_code ??
+      extractAnswerBody(error)?.errcode
+  )
+  if ([20001, 20010, 20012, 20014, 20015].includes(code)) return true
+  const msg = error instanceof Error ? error.message : String(extractAnswerBody(error)?.error_msg ?? extractAnswerBody(error)?.msg ?? '')
+  return /token无效|token失效|请先登录|登录已过期|未登录/i.test(msg)
+}
+
+function describeErrorDetail(value: unknown): string {
+  let text = ''
+  if (value instanceof Error) {
+    const code = (value as NodeJS.ErrnoException).code
+    text = code ? `${code}: ${value.message}` : value.message
+  } else if (typeof value === 'string' || typeof value === 'number') {
+    text = String(value)
+  }
+  text = text.replace(/\s+/g, ' ').trim()
+  return text.length > 160 ? `${text.slice(0, 160)}...` : text
+}
+
+/**
+ * Folia parity: KuGouMusicApi rejects with a bare `{ status, body, cookie, headers }` object
+ * whenever `status === 0` or `error_code !== 0`. Normalize into a real Error carrying status &
+ * errorCode without leaking cookies.
+ */
+function normalizeBridgeError(operation: string, error: unknown): KugouApiError {
+  if (error instanceof Error && error.name === 'KuGouApiError') {
+    return error as KugouApiError
+  }
+  const answer =
+    error && typeof error === 'object' && !(error instanceof Error)
+      ? (error as { status?: unknown; body?: Record<string, unknown> })
+      : null
+  const body = answer?.body && typeof answer.body === 'object' ? answer.body : null
+  const rawStatus = Number(answer?.status)
+  const status = answer && Number.isFinite(rawStatus) ? rawStatus : undefined
+  const rawErrorCode = body?.error_code ?? body?.errcode
+  const errorCode =
+    rawErrorCode === undefined || rawErrorCode === null || rawErrorCode === ''
+      ? undefined
+      : typeof rawErrorCode === 'number' || typeof rawErrorCode === 'string'
+        ? rawErrorCode
+        : String(rawErrorCode)
+  const detail = describeErrorDetail(answer ? (body?.msg ?? body?.error ?? body?.error_msg) : error)
+
+  const fields = [`operation=${operation}`]
+  if (status !== undefined) fields.push(`status=${status}`)
+  if (errorCode !== undefined) fields.push(`error_code=${errorCode}`)
+  const normalized = new Error(
+    `KuGouApi[${fields.join(' ')}]${detail ? `: ${detail}` : ''}`
+  ) as KugouApiError
+  normalized.name = 'KuGouApiError'
+  normalized.operation = operation
+  normalized.status = status
+  normalized.errorCode = errorCode
+  return normalized
 }
 
 function presentStr(value: unknown): string | undefined {
@@ -390,12 +466,32 @@ export class KugouApiBridge {
       )
     )
 
-    const result = await loaded[moduleName]({
-      ...safeParams,
-      ...(userId ? { userid: userId, uid: userId } : {}),
-      ...(token ? { token } : {}),
-      cookie: { ...sessionCookies }
-    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    let result: any
+    try {
+      result = await loaded[moduleName]({
+        ...safeParams,
+        ...(userId ? { userid: userId, uid: userId } : {}),
+        ...(token ? { token } : {}),
+        cookie: { ...sessionCookies }
+      })
+    } catch (err) {
+      // KuGouMusicApi rejects on `status === 0` (e.g. expired QR on login_qr_check).
+      // If login_qr_check returned a structured status body, return it cleanly instead of throwing.
+      const rejectedBody = extractAnswerBody(err)
+      if (
+        operation === 'login_qr_check' &&
+        rejectedBody &&
+        typeof rejectedBody === 'object' &&
+        (rejectedBody?.data?.status !== undefined || rejectedBody?.status !== undefined)
+      ) {
+        if (generation !== this.sessionGeneration) {
+          throw new Error('KuGou session changed during request')
+        }
+        return this.mergeResponseSession(operation, err)
+      }
+      throw err
+    }
 
     if (generation !== this.sessionGeneration) {
       throw new Error('KuGou session changed during request')
@@ -416,6 +512,13 @@ export class KugouApiBridge {
     this.registrationPromise = (async () => {
       try {
         await this.invokeModule('register_dev')
+        if (!presentStr(sessionCookies.dfid) || sessionCookies.dfid === '-') {
+          // One clean retry if upstream omitted dfid transiently
+          await this.invokeModule('register_dev')
+        }
+        if (!presentStr(sessionCookies.dfid) || sessionCookies.dfid === '-') {
+          throw new Error('KuGou device registration did not return a dfid')
+        }
       } finally {
         this.registrationPromise = null
       }
@@ -505,32 +608,61 @@ export class KugouApiBridge {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async request(operation: string, params: Record<string, any> = {}): Promise<any> {
-    if (operation !== 'register_dev') {
-      await this.ensureRegistered(false)
-    }
+    try {
+      if (operation !== 'register_dev') {
+        await this.ensureRegistered(false)
+      }
 
-    if (operation === 'song_url_new') {
-      if (!this.vipCredentialPromise) {
-        const pending = this.ensureVipCredential().catch(() => undefined)
-        this.vipCredentialPromise = pending
-        void pending.then(() => {
-          if (this.vipCredentialPromise === pending) this.vipCredentialPromise = null
-        })
+      if (operation === 'song_url_new') {
+        if (!this.vipCredentialPromise) {
+          const pending = this.ensureVipCredential().catch(() => undefined)
+          this.vipCredentialPromise = pending
+          void pending.then(() => {
+            if (this.vipCredentialPromise === pending) this.vipCredentialPromise = null
+          })
+        }
+        if (!this.ensureCookies().vip_token) {
+          await this.vipCredentialPromise
+        }
+        if (!this.ensureCookies().vip_token) {
+          return { status: 0, data: null, vip_credential: false }
+        }
       }
-      if (!this.ensureCookies().vip_token) {
-        await this.vipCredentialPromise
-      }
-      if (!this.ensureCookies().vip_token) {
-        return { status: 0, data: null, vip_credential: false }
-      }
-    }
 
-    let body = await this.invokeModule(operation, params)
-    // Folia parity: device verification error 20028 -> force re-register dfid and retry once
-    if (operation !== 'register_dev' && isDeviceVerificationRequired(body)) {
-      await this.ensureRegistered(true)
-      body = await this.invokeModule(operation, params)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let body: any
+      try {
+        body = await this.invokeModule(operation, params)
+      } catch (err) {
+        // CRITICAL Folia parity: KuGouMusicApi REJECTS on errcode 20028 ("本次请求需要验证")!
+        // Catch the rejection here, force re-register dfid, and retry once.
+        const rejectedBody = extractAnswerBody(err)
+        if (operation !== 'register_dev' && isDeviceVerificationRequired(rejectedBody)) {
+          await this.ensureRegistered(true)
+          body = await this.invokeModule(operation, params)
+        } else {
+          throw err
+        }
+      }
+
+      if (operation !== 'register_dev' && isDeviceVerificationRequired(body)) {
+        await this.ensureRegistered(true)
+        body = await this.invokeModule(operation, params)
+      }
+
+      const sessionCookies = this.ensureCookies()
+      if (
+        operation === 'user_detail' &&
+        body?.data &&
+        typeof body.data === 'object' &&
+        sessionCookies.userid &&
+        !body.data.userid
+      ) {
+        return { ...body, data: { ...body.data, userid: String(sessionCookies.userid) } }
+      }
+      return body
+    } catch (err) {
+      throw normalizeBridgeError(operation, err)
     }
-    return body
   }
 }

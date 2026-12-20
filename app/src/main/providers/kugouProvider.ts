@@ -31,10 +31,9 @@ import {
   trackDedupKey
 } from '../domain/exploreTaste'
 import { streamProxy } from '../protocol/streamProxy'
-import { KugouApiBridge, type KugouSourceKey } from './kugouApiBridge'
+import { isKugouAuthExpiredError, KugouApiBridge, type KugouSourceKey } from './kugouApiBridge'
 import { fetchLrclibLyrics } from './sharedLyrics'
 import type { LikeSyncResult, OnlineMusicProvider, ProviderContext } from './types'
-import { openWebLoginWindow } from './webLoginFallback'
 
 const KUGOU_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
@@ -291,24 +290,51 @@ function parseKugouKrc(raw: string): LyricLine[] {
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function mapKugouTrack(raw: any, source: KugouSourceKey, fallbackAlbum?: Partial<Album>): Track {
+  const baseInfo = raw?.base ?? {}
+  const audioInfo = raw?.audio_info ?? raw?.audioInfo ?? {}
   const hash = String(
     valueOf(raw, 'FileHash', 'fileHash', 'hash', 'Hash', 'audio_hash', 'audioHash', 'sqhash', 'hqhash') ??
-      raw?.audio_info?.hash ??
+      valueOf(audioInfo, 'hash', 'hash_128', 'hash_320', 'hash_flac', 'hash_high') ??
+      valueOf(baseInfo, 'hash', 'FileHash', 'audio_hash') ??
       ''
   ).toUpperCase()
 
   const rawName = String(
-    valueOf(raw, 'SongName', 'songname', 'song_name', 'ori_audio_name', 'audio_name', 'name', 'filename') ?? ''
+    valueOf(
+      raw,
+      'SongName',
+      'songname',
+      'songName',
+      'song_name',
+      'ori_audio_name',
+      'oriAudioName',
+      'OriSongName',
+      'ori_song_name',
+      'oriSongName',
+      'FileName',
+      'filename',
+      'fileName',
+      'audio_name',
+      'audioName',
+      'name'
+    ) ??
+      valueOf(audioInfo, 'ori_audio_name', 'oriAudioName', 'audio_name', 'audioName', 'songname') ??
+      valueOf(baseInfo, 'SongName', 'songname', 'songName', 'audio_name', 'audioName', 'name') ??
+      ''
   ).trim()
 
-  // Extract artists from singerinfo / authors / singername / "Artist - Title" filename
+  // Extract artists from singerinfo / authors / singername / base / "Artist - Title" filename
   let artistList: Array<{ id?: string; name: string }> = []
-  const rawSingers = raw?.singerinfo ?? raw?.Singers ?? raw?.authors ?? raw?.singer_info
+  const rawSingers =
+    raw?.singerinfo ?? raw?.Singers ?? raw?.authors ?? raw?.singer_info ?? baseInfo?.authors
   if (Array.isArray(rawSingers) && rawSingers.length > 0) {
     artistList = rawSingers
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       .map((s: any) => ({
-        id: s?.id || s?.author_id || s?.singerid ? String(s.id ?? s.author_id ?? s.singerid) : undefined,
+        id:
+          s?.id || s?.author_id || s?.singerid
+            ? String(s.id ?? s.author_id ?? s.singerid)
+            : undefined,
         name: String(s?.name ?? s?.author_name ?? s?.singername ?? '').trim()
       }))
       .filter((s) => Boolean(s.name))
@@ -319,7 +345,9 @@ function mapKugouTrack(raw: any, source: KugouSourceKey, fallbackAlbum?: Partial
 
   if (!artist) {
     const singerStr = String(
-      valueOf(raw, 'SingerName', 'singername', 'author_name', 'artist_name', 'artist') ?? ''
+      valueOf(raw, 'SingerName', 'singername', 'author_name', 'artist_name', 'artist') ??
+        valueOf(baseInfo, 'author_name', 'singername', 'artist_name') ??
+        ''
     ).trim()
     if (singerStr) {
       artist = singerStr
@@ -341,7 +369,6 @@ function mapKugouTrack(raw: any, source: KugouSourceKey, fallbackAlbum?: Partial
   }
 
   const nestedAlbum = valueOf(raw, 'album_info', 'albumInfo', 'albuminfo', 'album') ?? {}
-  const baseInfo = raw?.base ?? {}
   const albumId = String(
     valueOf(raw, 'AlbumID', 'album_id', 'albumid') ??
       valueOf(nestedAlbum, 'album_id', 'albumId', 'id') ??
@@ -359,16 +386,22 @@ function mapKugouTrack(raw: any, source: KugouSourceKey, fallbackAlbum?: Partial
   const coverUrl = coverOf(raw, 400) ?? fallbackAlbum?.coverUrl
 
   const rawDur = Number(
-    valueOf(raw, 'Duration', 'duration', 'timelen', 'time_length', 'timeLength') ??
-      raw?.audio_info?.duration ??
+    valueOf(raw, 'Duration', 'duration', 'timelen', 'time_length', 'timeLength', 'timelength') ??
+      valueOf(audioInfo, 'duration', 'timelength', 'duration_128') ??
+      valueOf(baseInfo, 'duration', 'timelength') ??
       0
   )
   const duration = rawDur > 10_000 ? rawDur / 1000 : rawDur
 
   const albumAudioId = String(
-    valueOf(raw, 'MixSongID', 'mixsongid', 'album_audio_id', 'albumAudioId', 'audio_id', 'scid') ?? ''
+    valueOf(raw, 'MixSongID', 'mixsongid', 'album_audio_id', 'albumAudioId', 'audio_id', 'scid') ??
+      valueOf(baseInfo, 'MixSongID', 'mixsongid', 'album_audio_id', 'albumAudioId') ??
+      ''
   )
-  const fileId = String(valueOf(raw, 'fileid', 'fileId') ?? '')
+  const fileId = String(valueOf(raw, 'FileID', 'fileid', 'fileId', 'file_id') ?? '')
+  const addTime = Number(
+    valueOf(raw, 'addtime', 'add_time', 'addTime', 'create_time', 'createtime') ?? 0
+  )
   const singerMids = artistList
     .filter((a) => a.name && a.id)
     .map((a) => `${a.name}:${a.id}`)
@@ -390,6 +423,7 @@ function mapKugouTrack(raw: any, source: KugouSourceKey, fallbackAlbum?: Partial
       albumAudioId,
       mixsongid: albumAudioId,
       fileId,
+      ...(Number.isFinite(addTime) && addTime > 0 ? { addTime: String(addTime) } : {}),
       artistId: artistList[0]?.id ?? '',
       singerMids
     }
@@ -406,6 +440,7 @@ export class KugouProvider implements OnlineMusicProvider {
   private likedPlaylistRef: { listId: string; globalCollectionId: string } | null = null
   private likedTrackIds = new Set<string>()
   private youthVipClaimedDay = ''
+  private sessionValidatedToken = ''
 
   constructor(ctx: ProviderContext, source: KugouSourceKey = 'kugou') {
     this.ctx = ctx
@@ -442,8 +477,10 @@ export class KugouProvider implements OnlineMusicProvider {
     }
   }
 
-  private async fetchUserProfile(userId: string): Promise<AuthUserProfile | null> {
-    if (!userId) return null
+  private async fetchUserProfile(
+    userId: string
+  ): Promise<{ profile: AuthUserProfile | null; authExpired: boolean }> {
+    if (!userId) return { profile: null, authExpired: false }
     try {
       const res = await this.bridge.request('user_detail', { userid: userId })
       const data = dataOf(res)
@@ -452,14 +489,17 @@ export class KugouProvider implements OnlineMusicProvider {
         valueOf(profile, 'nickname', 'nick_name', 'username', 'name') ?? ''
       ).trim()
       const avatarUrl = coverOf(profile, 400) ?? normalizeKugouCover(valueOf(profile, 'pic', 'avatar'))
-      if (!nickname && !avatarUrl) return null
+      if (!nickname && !avatarUrl) return { profile: null, authExpired: false }
       return {
-        userId,
-        nickname: nickname || `${this.brandName}用户`,
-        avatarUrl
+        profile: {
+          userId,
+          nickname: nickname || `${this.brandName}用户`,
+          avatarUrl
+        },
+        authExpired: false
       }
-    } catch {
-      return null
+    } catch (err) {
+      return { profile: null, authExpired: isKugouAuthExpiredError(err) }
     }
   }
 
@@ -469,18 +509,38 @@ export class KugouProvider implements OnlineMusicProvider {
     }
     const cred = this.ctx.vault.get(this.source)
     const userId = this.bridge.getUserId()
-
-    // Trigger daily Concept VIP claim in background (non-blocking)
-    void this.ensureYouthVip(userId)
+    const token = this.bridge.getToken()
 
     let profile = cred?.profile
-    if (!profile?.nickname || !profile.avatarUrl || profile.nickname.includes('用户')) {
-      const fresh = await this.fetchUserProfile(userId)
+    const needsValidation =
+      this.sessionValidatedToken !== token ||
+      cred?.loginMethod === 'web-fallback' ||
+      !profile?.nickname ||
+      !profile.avatarUrl ||
+      profile.nickname.includes('用户')
+
+    if (needsValidation) {
+      const { profile: fresh, authExpired } = await this.fetchUserProfile(userId)
+      if (authExpired) {
+        // Folia parity (signInRanOut): stale or incompatible web-fallback token rejected by Kugou
+        this.sessionValidatedToken = ''
+        this.bridge.logout()
+        return { source: this.source, loggedIn: false }
+      }
       if (fresh) {
         profile = fresh
         this.bridge.updateProfile(fresh)
+        this.sessionValidatedToken = token
+      } else if (cred?.loginMethod === 'web-fallback') {
+        // Legacy web-fallback tokens (appid=1014) cannot access gateway.kugou.com (appid=3116)
+        this.sessionValidatedToken = ''
+        this.bridge.logout()
+        return { source: this.source, loggedIn: false }
       }
     }
+
+    // Trigger daily Concept VIP claim in background (non-blocking)
+    void this.ensureYouthVip(userId)
 
     return {
       source: this.source,
@@ -512,7 +572,7 @@ export class KugouProvider implements OnlineMusicProvider {
       sessionId: key,
       qrDataUrl,
       expiresAt: Date.now() + 3 * 60_000,
-      message: `请使用 酷狗音乐 / 酷狗概念版 App 扫一扫登录`
+      message: `请使用酷狗音乐 / 酷狗概念版 App 扫一扫登录`
     }
   }
 
@@ -526,14 +586,16 @@ export class KugouProvider implements OnlineMusicProvider {
         return { status: 'expired', message: '二维码已过期，请点击刷新' }
       }
       if (status === 1) {
-        return { status: 'waiting', message: `等待${this.brandName} App 扫码...` }
+        return { status: 'waiting', message: `等待酷狗 App 扫码...` }
       }
       if (status === 2 || status === 3) {
         return { status: 'scanned', message: '已扫码，请在手机端确认登录' }
       }
-      if (status === 4 || this.bridge.hasAuthenticatedSession()) {
+      // Folia D604 parity: ONLY confirm on status === 4 when bridge actually adopted token + userid
+      if (status === 4 && this.bridge.hasAuthenticatedSession()) {
         const userId = this.bridge.getUserId()
-        const fetched = await this.fetchUserProfile(userId)
+        this.sessionValidatedToken = this.bridge.getToken()
+        const { profile: fetched } = await this.fetchUserProfile(userId)
         const profile: AuthUserProfile = fetched ?? {
           userId: userId || String(data?.userid ?? 'kugou'),
           nickname: String(data?.nickname || `${this.brandName}用户`),
@@ -553,41 +615,21 @@ export class KugouProvider implements OnlineMusicProvider {
         message: String(valueOf(data, 'message', 'msg', 'error') ?? `${this.brandName}扫码登录失败`)
       }
     } catch (err) {
+      const msg = err instanceof Error ? err.message : `${this.brandName}扫码状态检查失败`
+      if (/ECONN|ETIMEDOUT|EAI_AGAIN|socket|timeout|network/i.test(msg)) {
+        return { status: 'waiting', message: '网络波动，正在继续检查扫码状态...' }
+      }
       return {
         status: 'error',
-        message: err instanceof Error ? err.message : `${this.brandName}扫码状态检查失败`
+        message: msg
       }
     }
   }
 
   async openWebLoginFallback(): Promise<AuthStatus> {
-    const captured = await openWebLoginWindow({
-      source: this.source,
-      title: `登录 ${this.brandName}`,
-      url: 'https://www.kugou.com/',
-      cookieDomains: ['kugou.com', '.kugou.com'],
-      isAuthenticated: (map) =>
-        Boolean((map.get('t') || map.get('token')) && (map.get('KugooID') || map.get('userid'))),
-      parent: this.ctx.getMainWindow()
-    })
-
-    const token = captured.cookieMap.get('token') || captured.cookieMap.get('t') || ''
-    const userid = captured.cookieMap.get('userid') || captured.cookieMap.get('KugooID') || ''
-    const dfid = captured.cookieMap.get('dfid')
-
-    if (!token || !userid) {
-      throw new Error(`未在网页中检测到完整的${this.brandName}登录凭证`)
-    }
-
-    this.bridge.adoptExternalLogin(token, userid, { dfid, loginMethod: 'web-fallback' })
-    const profile = (await this.fetchUserProfile(userid)) ?? {
-      userId: userid,
-      nickname: `${this.brandName}用户`
-    }
-    this.bridge.updateProfile(profile)
-    void this.ensureYouthVip(userid)
-    this.ctx.emitLibraryChanged(this.source)
-    return this.getAuthStatus()
+    throw new Error(
+      `${this.brandName}网页版凭证无法同步云端歌单，请直接使用手机「酷狗音乐 / 酷狗概念版」App 扫描二维码登录`
+    )
   }
 
   async logout(): Promise<void> {
@@ -597,6 +639,7 @@ export class KugouProvider implements OnlineMusicProvider {
     this.likedPlaylistRef = null
     this.likedTrackIds.clear()
     this.youthVipClaimedDay = ''
+    this.sessionValidatedToken = ''
     this.bridge.logout()
     this.ctx.emitLibraryChanged(this.source)
   }
@@ -608,9 +651,22 @@ export class KugouProvider implements OnlineMusicProvider {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const all: any[] = []
     for (let page = 1; page <= 10; page += 1) {
-      const res = await this.bridge
-        .request('user_playlist', { userid: userId, page, pagesize: KUGOU_MAX_PAGE_SIZE })
-        .catch(() => null)
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      let res: any = null
+      try {
+        res = await this.bridge.request('user_playlist', {
+          userid: userId,
+          page,
+          pagesize: KUGOU_MAX_PAGE_SIZE
+        })
+      } catch (err) {
+        if (isKugouAuthExpiredError(err)) {
+          this.sessionValidatedToken = ''
+          this.bridge.logout()
+          this.ctx.emitLibraryChanged(this.source)
+        }
+        break
+      }
       if (!res) break
       const rawItems = listOf(res)
       if (rawItems.length === 0) break
@@ -802,9 +858,26 @@ export class KugouProvider implements OnlineMusicProvider {
       )
     }
 
+    const sortNewestFirst = (list: Track[], fromCloudlist: boolean): Track[] => {
+      if (!isLikedList || list.length <= 1) return list
+      const timedCount = list.filter((t) => Number(t.extra?.addTime ?? 0) > 0).length
+      if (timedCount >= Math.max(2, Math.floor(list.length * 0.5))) {
+        return [...list].sort(
+          (a, b) => Number(b.extra?.addTime ?? 0) - Number(a.extra?.addTime ?? 0)
+        )
+      }
+      // `/v4/get_list_all_file` returns oldest-to-newest with ascending `fileId`
+      const firstFid = Number(list[0]?.extra?.fileId ?? 0)
+      const lastFid = Number(list[list.length - 1]?.extra?.fileId ?? 0)
+      if (firstFid > 0 && lastFid > 0 && firstFid < lastFid) {
+        return [...list].reverse()
+      }
+      return fromCloudlist ? [...list].reverse() : list
+    }
+
     // If cloudlist already gave us the complete playlist (or >= expectedTotal), return immediately!
     if (cloudTracks.length > 0 && (expectedTotal === 0 || cloudTracks.length >= expectedTotal - 3)) {
-      return cloudTracks
+      return sortNewestFirst(cloudTracks, true)
     }
 
     // Fallback / supplement with `playlist_track_all` (required for public/third-party playlists)
@@ -816,12 +889,13 @@ export class KugouProvider implements OnlineMusicProvider {
       expectedTotal
     )
 
-    if (cloudTracks.length === 0) return pubTracks
-    if (pubTracks.length === 0) return cloudTracks
+    if (cloudTracks.length === 0) return sortNewestFirst(pubTracks, false)
+    if (pubTracks.length === 0) return sortNewestFirst(cloudTracks, true)
 
     // Merge whichever endpoint returned more songs while keeping unique entries from both
-    const primary = cloudTracks.length >= pubTracks.length ? cloudTracks : pubTracks
-    const secondary = cloudTracks.length >= pubTracks.length ? pubTracks : cloudTracks
+    const cloudIsPrimary = cloudTracks.length >= pubTracks.length
+    const primary = sortNewestFirst(cloudIsPrimary ? cloudTracks : pubTracks, cloudIsPrimary)
+    const secondary = sortNewestFirst(cloudIsPrimary ? pubTracks : cloudTracks, !cloudIsPrimary)
     const seenIds = new Set(primary.map((t) => t.id))
     const merged = [...primary]
     for (const t of secondary) {
@@ -830,7 +904,7 @@ export class KugouProvider implements OnlineMusicProvider {
         merged.push(t)
       }
     }
-    return merged
+    return sortNewestFirst(merged, false)
   }
 
   async getAlbumShelf(): Promise<AlbumShelfResult> {

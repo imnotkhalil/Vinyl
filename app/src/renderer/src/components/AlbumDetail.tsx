@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useRef, useState } from 'react'
-import { Dices, Heart, ListPlus, ListStart, Loader2, Play, Shuffle } from 'lucide-react'
+import { Dices, FolderPlus, Heart, ListPlus, ListStart, Loader2, Play, Shuffle, Star } from 'lucide-react'
 import type { BackdropStyle, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDurationPrime } from '../utils/formatTime'
@@ -29,9 +29,11 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const playTrackList = useAppStore((s) => s.playTrackList)
   const playTrackNext = useAppStore((s) => s.playTrackNext)
   const addTrackToQueue = useAppStore((s) => s.addTrackToQueue)
+  const openPlaylistPicker = useAppStore((s) => s.openPlaylistPicker)
   const startCrossAlbumHop = useAppStore((s) => s.startCrossAlbumHop)
   const crossAlbumHop = useAppStore((s) => s.crossAlbumHop)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
+  const toggleFavoriteTrack = useAppStore((s) => s.toggleFavoriteTrack)
   const toggleCollectAlbum = useAppStore((s) => s.toggleCollectAlbum)
   const openArtist = useAppStore((s) => s.openArtist)
 
@@ -383,15 +385,32 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                       </button>
                       <button
                         type="button"
+                        className="detail-track-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          openPlaylistPicker(track)
+                        }}
+                        title="添加到歌单"
+                        aria-label={`将 ${track.title} 添加到歌单`}
+                        style={{ color: subTextColor }}
+                      >
+                        <FolderPlus size={14} />
+                      </button>
+                      <button
+                        type="button"
                         className={`detail-track-heart ${track.liked ? 'is-liked' : ''}`}
                         onClick={(e) => {
                           e.stopPropagation()
                           void toggleLikeTrack(track)
                         }}
                         title={
-                          track.liked
-                            ? '已收藏到账号「我喜欢」（点击取消收藏）'
-                            : '喜欢并同步收藏到我的音乐账号'
+                          track.source === 'apple'
+                            ? track.liked
+                              ? '已在 Apple Music 资料库（点击移出）'
+                              : '同步添加到 Apple Music 资料库'
+                            : track.liked
+                              ? '已收藏到账号「我喜欢」（点击取消收藏）'
+                              : '喜欢并同步收藏到我的音乐账号'
                         }
                         style={{
                           color: track.liked ? '#f43f5e' : subTextColor
@@ -399,6 +418,27 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
                       >
                         <Heart size={14} fill={track.liked ? 'currentColor' : 'none'} />
                       </button>
+                      {track.source === 'apple' && (
+                        <button
+                          type="button"
+                          className={`detail-track-heart ${track.favorited ? 'is-liked' : ''}`}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            void toggleFavoriteTrack(track)
+                          }}
+                          title={
+                            track.favorited
+                              ? '已喜爱（同步于 Apple Music「喜爱的歌曲」，点击取消）'
+                              : '喜爱并同步至 Apple Music「喜爱的歌曲」歌单'
+                          }
+                          aria-label={`喜爱 ${track.title}`}
+                          style={{
+                            color: track.favorited ? '#fa2d48' : subTextColor
+                          }}
+                        >
+                          <Star size={14} fill={track.favorited ? 'currentColor' : 'none'} />
+                        </button>
+                      )}
                     </div>
 
                     <span

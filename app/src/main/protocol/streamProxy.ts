@@ -5,6 +5,7 @@ export interface ProxiedStreamEntry {
   headers: Record<string, string>
   mimeType: string
   buffer?: Buffer
+  customHandler?: (request: Request) => Promise<Response>
   createdAt: number
 }
 
@@ -121,6 +122,25 @@ class StreamProxyRegistry {
       buffer,
       createdAt: Date.now()
     })
+    return `vinyl-local://stream/${token}`
+  }
+
+  registerHandler(
+    customHandler: (request: Request) => Promise<Response>,
+    mimeType: string
+  ): string {
+    const token = randomBytes(12).toString('hex')
+    this.entries.set(token, {
+      url: '',
+      headers: {},
+      mimeType,
+      customHandler,
+      createdAt: Date.now()
+    })
+    if (this.entries.size > MAX_ENTRIES) {
+      const oldestKey = this.entries.keys().next().value
+      if (oldestKey) this.entries.delete(oldestKey)
+    }
     return `vinyl-local://stream/${token}`
   }
 

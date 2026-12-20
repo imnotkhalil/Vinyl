@@ -183,6 +183,8 @@ export interface Track {
   filePath?: string
   lrcPath?: string
   liked?: boolean
+  /** Apple Music star Favorite (syncs into "喜爱的歌曲" playlist, distinct from Heart -> Library) */
+  favorited?: boolean
   playCount?: number
   availableQualities?: AudioQuality[]
   /** Platform-specific extra metadata (e.g. QQ songmid, Kugou hash) */
@@ -399,6 +401,8 @@ export interface AppSettings {
   glassTintColor?: string // hex color used when glassColorMode === 'tinted'
   /** Whether clicking Play / a track on Album or Playlist Detail automatically jumps to the Player view (default true) */
   detailPlayAutoOpenPlayer?: boolean
+  /** Whether to sync listening history back to supported cloud accounts (NetEase scrobble + Apple Music native) */
+  cloudPlayHistorySync?: boolean
   showLyricTranslation: boolean
   showStageLyrics: boolean
   pinPlayerDockExpanded: boolean
@@ -533,6 +537,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   glassColorMode: 'ambient',
   glassTintColor: '#4f9cf9',
   detailPlayAutoOpenPlayer: true,
+  cloudPlayHistorySync: true,
   showLyricTranslation: true,
   showStageLyrics: true,
   pinPlayerDockExpanded: false,

@@ -61,7 +61,7 @@
 | 下载通道 | 适用网络 | 文件说明 | 直达入口 |
 | :--- | :--- | :--- | :--- |
 | **官方网站** | 国内免代理直连 | 完整交互式官网演示、校验信息与最新版本入口 | [前往 vinylplayer.top](https://vinylplayer.top) |
-| **夸克网盘** | 国内高速下载（推荐） | Windows 标准安装版 / 绿色便携版（`v1.4.4`） | [前往夸克网盘下载](https://pan.quark.cn/s/8c6ef160eb64) |
+| **夸克网盘** | 国内高速下载（推荐） | Windows 标准安装版 / 绿色便携版（`v1.4.5`） | [前往夸克网盘下载](https://pan.quark.cn/s/8c6ef160eb64) |
 | **GitHub Releases** | 全球直链 / 开源归档 | 官方发布安装包与版本更新记录 | [前往 Releases 页面](https://github.com/imnotkhalil/Vinyl/releases) |
 
 <details>
@@ -71,8 +71,8 @@
 
 | 版本形态 | 文件体积 | SHA-256 校验值 |
 | :--- | :--- | :--- |
-| Windows 标准安装版（推荐） | `135.3 MB` | `B3C2B6887F02176F46C59649282927786862CC77E8C2870CB0169598F92CCCF3` |
-| Windows 绿色便携版 | `118.6 MB` | `6A9AE13D941CD2D0F73D93B9F5CF7C6485F2AE5399049CC0A605F099640E51BC` |
+| Windows 标准安装版（推荐） | `149.7 MB` | `35104DD62C2C4DC6174D34DBA5FE946FDD6A2820D5B53E088AB0646C3EB2DF5B` |
+| Windows 绿色便携版 | `130.5 MB` | `F9EC3F70357B97FDCBB5CCB4A93533E1865834A72C73FF06C0042504D2BACFE7` |
 
 </details>
 

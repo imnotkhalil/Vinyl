@@ -1182,4 +1182,34 @@ export class NeteaseProvider implements OnlineMusicProvider {
     }
   }
 
+  /**
+   * Sync listening history to NetEase Cloud Music (`scrobble`: startplay + playend),
+   * updating "最近播放", "听歌排行", and daily listening count.
+   */
+  async scrobblePlay(track: Track, playedSec: number, sourceId?: string): Promise<boolean> {
+    const cookie = this.getCookie()
+    if (!cookie) return false
+    const songId = String(track.id ?? '').trim()
+    if (!/^\d+$/.test(songId)) return false
+    const cleanSourceId =
+      sourceId && /^\d+$/.test(sourceId)
+        ? sourceId
+        : /^\d+$/.test(String(track.albumId ?? ''))
+          ? String(track.albumId)
+          : '0'
+    const time = Math.max(15, Math.round(playedSec || track.duration || 180))
+    try {
+      const api = getNcmApi()
+      if (typeof api.scrobble !== 'function') return false
+      const res = await api.scrobble({
+        id: songId,
+        sourceid: cleanSourceId,
+        time,
+        cookie
+      })
+      return Number(res?.body?.code ?? res?.status) === 200
+    } catch {
+      return false
+    }
+  }
 }
