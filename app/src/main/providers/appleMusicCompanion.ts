@@ -125,6 +125,7 @@ export class AppleMusicCompanion {
   private pinFailsafeTimer: NodeJS.Timeout | null = null
   private lastSoundingPos: number | null = null
   private activePlayToken = 0
+  private seekSeq = 0
   private endedEmittedForToken = -1
   private trackedDurationSec = 0
   private activeLoginPromise: Promise<CompanionAccountInfo> | null = null
@@ -564,7 +565,7 @@ export class AppleMusicCompanion {
           const r = opts
             ? await callApi(${JSON.stringify(cleanPath)}, ${JSON.stringify(query)}, opts)
             : await callApi(${JSON.stringify(cleanPath)}, ${JSON.stringify(query)});
-          const st = Number(r && r.status || 200);
+          const st = Number((r && (r.status || (r.response && r.response.status))) || 200);
           const hasErrors = Boolean(
             (r && r.data && Array.isArray(r.data.errors) && r.data.errors.length > 0) ||
             (r && Array.isArray(r.errors) && r.errors.length > 0)
@@ -579,6 +580,109 @@ export class AppleMusicCompanion {
     )
     if (!res.ok || !res.data) {
       return { ok: false, status: 0, data: null }
+    }
+    return res.data
+  }
+
+  /**
+   * Add a catalog song directly to the user's Apple Music Cloud Library ("资料库") inside the live
+   * `music.apple.com` origin using unencoded `ids[songs]=` POST + MusicKit `addToLibrary` fallback.
+   */
+  async addToLibrary(
+    songId: string,
+    fallbackDevToken?: string
+  ): Promise<{ ok: boolean; status: number; librarySongId?: string }> {
+    const cleanId = String(songId || '').trim()
+    if (!cleanId) return { ok: false, status: 400 }
+
+    const res = await this.evaluateInMusicPage<{
+      ok: boolean
+      status: number
+      librarySongId?: string
+    }>(
+      `(async () => {
+        ${HELPER_SCRIPT_HEADER}
+        if (!mk) return { ok: false, status: 0 };
+        const songId = ${JSON.stringify(cleanId)};
+        const fallbackDev = ${JSON.stringify(fallbackDevToken || '')};
+
+        const devToken =
+          (typeof mk.developerToken === 'string' && mk.developerToken) ||
+          (mk.configuration && typeof mk.configuration.developerToken === 'string' && mk.configuration.developerToken) ||
+          (mk._bag && typeof mk._bag.developerToken === 'string' && mk._bag.developerToken) ||
+          fallbackDev ||
+          '';
+        const userToken = typeof mk.musicUserToken === 'string' ? mk.musicUserToken : '';
+
+        // 1. Direct authenticated POST from music.apple.com origin with literal ids[songs]= brackets and NO empty JSON body
+        if (devToken && userToken) {
+          for (const extraQuery of ['&representation=resources', '']) {
+            try {
+              const url = 'https://amp-api.music.apple.com/v1/me/library?ids[songs]=' + encodeURIComponent(songId) + extraQuery;
+              const resp = await fetch(url, {
+                method: 'POST',
+                headers: {
+                  Authorization: 'Bearer ' + devToken,
+                  'Music-User-Token': userToken,
+                  Accept: 'application/json'
+                }
+              });
+              const st = Number(resp.status || 0);
+              let libId = '';
+              try {
+                const json = st === 204 ? null : await resp.json();
+                const first = json && Array.isArray(json.data) ? json.data[0] : null;
+                if (first && typeof first.id === 'string' && first.id.startsWith('i.')) {
+                  libId = first.id;
+                }
+              } catch (_) {}
+              if (st >= 200 && st < 300) {
+                return { ok: true, status: st, librarySongId: libId || undefined };
+              }
+            } catch (_) {}
+          }
+        }
+
+        // 2. Native MusicKit v3 addToLibrary method
+        if (typeof mk.addToLibrary === 'function') {
+          try {
+            await mk.addToLibrary(songId, 'songs');
+            return { ok: true, status: 202 };
+          } catch (_) {
+            try {
+              await mk.addToLibrary([songId], 'songs');
+              return { ok: true, status: 202 };
+            } catch (_) {}
+          }
+        }
+
+        // 3. Fallback via mk.api.v3.music POST (without empty body)
+        if (callApi) {
+          try {
+            const r = await callApi(
+              'v1/me/library',
+              { 'ids[songs]': songId },
+              { fetchOptions: { method: 'POST' } }
+            );
+            const st = Number((r && (r.status || (r.response && r.response.status))) || 202);
+            const first = r && r.data && Array.isArray(r.data.data) ? r.data.data[0] : null;
+            const libId = first && typeof first.id === 'string' && first.id.startsWith('i.') ? first.id : '';
+            if (st >= 200 && st < 300) {
+              return { ok: true, status: st, librarySongId: libId || undefined };
+            }
+            return { ok: false, status: st };
+          } catch (e) {
+            const st = Number((e && (e.status || (e.response && e.response.status))) || 0);
+            return { ok: false, status: Number.isFinite(st) ? st : 0 };
+          }
+        }
+        return { ok: false, status: 0 };
+      })()`,
+      18_000
+    )
+
+    if (!res.ok || !res.data) {
+      return { ok: false, status: 0 }
     }
     return res.data
   }
@@ -600,11 +704,20 @@ export class AppleMusicCompanion {
         const durAttr = Number(item && item.attributes && item.attributes.durationInMillis || 0) / 1000;
         const durLive = Number(mk.currentPlaybackDuration || 0);
         const cur = Number(mk.currentPlaybackTime || 0);
+        const rem = Number(mk.currentPlaybackTimeRemaining || 0);
+        let mediaDur = 0;
+        try {
+          const mediaEl = document.querySelector('audio, video');
+          if (mediaEl && Number.isFinite(mediaEl.duration) && mediaEl.duration > 0) {
+            mediaDur = mediaEl.duration;
+          }
+        } catch (_) {}
+        const bestDur = durLive > 0 ? durLive : (durAttr > 0 ? durAttr : (rem > 0 ? cur + rem : mediaDur));
         const err = window.__vinylLastErr || '';
         return {
           isPlaying: mk.isPlaying === true,
           currentTime: Number.isFinite(cur) && cur >= 0 ? cur : 0,
-          duration: durLive > 0 ? durLive : (durAttr > 0 ? durAttr : 0),
+          duration: Number.isFinite(bestDur) && bestDur > 0 ? bestDur : 0,
           state: Number.isInteger(mk.playbackState) ? mk.playbackState : 0,
           previewOnly: mk.previewOnly === true,
           itemId: typeof (item && item.id) === 'string' ? item.id : '',
@@ -685,6 +798,7 @@ export class AppleMusicCompanion {
     volume: number
   }): Promise<AppleMusicKitPlayResult> {
     const token = ++this.activePlayToken
+    this.seekSeq += 1
     this.stopPoller()
     this.lastSoundingPos = null
     this.trackedDurationSec = 0
@@ -876,14 +990,114 @@ export class AppleMusicCompanion {
   async seek(timeSec: number): Promise<void> {
     if (!this.proc) return
     const sec = Math.max(0, Number(timeSec) || 0)
-    await this.evaluateInMusicPage(
-      `(async () => {
-        const mk = window.MusicKit && window.MusicKit.getInstance && window.MusicKit.getInstance();
-        if (mk && typeof mk.seekToTime === 'function') await mk.seekToTime(${sec});
-        return true;
-      })()`,
-      6000
-    ).catch(() => {})
+    const token = this.activePlayToken
+    const mySeek = ++this.seekSeq
+
+    // Pause background poller & re-pin WebView2 visibility during seek so Chromium never throttles
+    // DRM HLS segment loading and no stale pre-seek poll tick overwrites the sought timestamp.
+    this.stopPoller()
+    this.setVisibilityPin(true)
+    this.lastSoundingPos = null
+
+    try {
+      const res = await this.evaluateInMusicPage<{
+        ok: boolean
+        currentTime: number
+        duration: number
+        isPlaying: boolean
+      }>(
+        `(async () => {
+          const mk = window.MusicKit && typeof window.MusicKit.getInstance === 'function'
+            ? window.MusicKit.getInstance()
+            : null;
+          if (!mk) return { ok: false, currentTime: 0, duration: 0, isPlaying: false };
+          const item = mk.nowPlayingItem;
+          const durAttr = Number(item && item.attributes && item.attributes.durationInMillis || 0) / 1000;
+          const durLive = Number(mk.currentPlaybackDuration || 0);
+          let mediaDur = 0;
+          try {
+            const mEl = document.querySelector('audio, video');
+            if (mEl && Number.isFinite(mEl.duration) && mEl.duration > 0) mediaDur = mEl.duration;
+          } catch (_) {}
+          const dur = durLive > 0 ? durLive : (durAttr > 0 ? durAttr : mediaDur);
+          const target = dur > 1 ? Math.max(0, Math.min(dur - 0.4, Number(${sec}))) : Math.max(0, Number(${sec}));
+          const wasPlaying = mk.isPlaying === true;
+
+          if (typeof mk.seekToTime === 'function') {
+            try {
+              await Promise.race([
+                Promise.resolve(mk.seekToTime(target)),
+                new Promise((r) => setTimeout(r, 3200))
+              ]);
+            } catch (_) {}
+          }
+
+          let cur = Number(mk.currentPlaybackTime || 0);
+          if (!Number.isFinite(cur) || Math.abs(cur - target) > 2.5) {
+            const p = mk.player || mk._player;
+            if (p && typeof p.seekToTime === 'function') {
+              try {
+                await Promise.race([
+                  Promise.resolve(p.seekToTime(target)),
+                  new Promise((r) => setTimeout(r, 2000))
+                ]);
+              } catch (_) {}
+            }
+          }
+
+          cur = Number(mk.currentPlaybackTime || 0);
+          if (!Number.isFinite(cur) || Math.abs(cur - target) > 2.5) {
+            const els = Array.from(document.querySelectorAll('audio, video'));
+            for (const el of els) {
+              try {
+                if (el && el.readyState >= 1 && Number.isFinite(el.duration) && el.duration > 1) {
+                  el.currentTime = Math.min(Math.max(0, target), Math.max(0, el.duration - 0.3));
+                }
+              } catch (_) {}
+            }
+          }
+
+          await new Promise((r) => setTimeout(r, 120));
+
+          if (wasPlaying && !mk.isPlaying && typeof mk.play === 'function') {
+            try {
+              Promise.resolve(mk.play()).catch(() => {});
+            } catch (_) {}
+          }
+
+          const finalCur = Number(mk.currentPlaybackTime || 0);
+          const finalDur = Number(mk.currentPlaybackDuration || 0) || dur;
+          return {
+            ok: true,
+            currentTime: Number.isFinite(finalCur) && finalCur >= 0 ? finalCur : target,
+            duration: finalDur > 0 ? finalDur : dur,
+            isPlaying: mk.isPlaying === true || wasPlaying
+          };
+        })()`,
+        8000
+      )
+
+      if (this.activePlayToken !== token || this.seekSeq !== mySeek) return
+
+      if (res.ok && res.data) {
+        const dur = res.data.duration > 0 ? res.data.duration : this.trackedDurationSec
+        if (dur > 0) this.trackedDurationSec = dur
+        const reportedTime =
+          Math.abs(res.data.currentTime - sec) <= 4 ? res.data.currentTime : sec
+        this.lastSoundingPos = reportedTime
+        this.stateSink?.({
+          currentTime: reportedTime,
+          duration: dur,
+          isPlaying: res.data.isPlaying
+        })
+      }
+    } catch {
+      // ignore
+    } finally {
+      if (this.activePlayToken === token && this.seekSeq === mySeek) {
+        this.startPoller(token)
+      }
+    }
   }
 
   async setVolume(volume: number): Promise<void> {
@@ -901,6 +1115,7 @@ export class AppleMusicCompanion {
 
   async stop(): Promise<void> {
     this.activePlayToken += 1
+    this.seekSeq += 1
     this.stopPoller()
     this.setVisibilityPin(false)
     if (!this.proc) return

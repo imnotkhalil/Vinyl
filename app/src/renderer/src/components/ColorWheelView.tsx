@@ -184,7 +184,10 @@ function buildAuraPalette(hue: number, mono: boolean): AuraPalette {
 // Preserve user's selected ColorWheel hue & mono state across shelf tab switches
 let persistedWheelState: { hue: number; mono: boolean } = { hue: 218, mono: false }
 
-export const ColorWheelView: React.FC<ColorWheelViewProps> = ({ isActive, onPaletteChange }) => {
+export const ColorWheelView: React.FC<ColorWheelViewProps> = ({
+  isActive,
+  onPaletteChange
+}) => {
   const activeSource = useAppStore((s) => s.activeSource)
   const space = useAppStore((s) => s.spaces[s.activeSource])
   const openAlbum = useAppStore((s) => s.openAlbum)
@@ -243,7 +246,39 @@ export const ColorWheelView: React.FC<ColorWheelViewProps> = ({ isActive, onPale
   const allAlbums = useMemo(() => {
     const shelf = space.shelf
     if (!shelf) return [] as Album[]
-    return [...shelf.visibleAlbums, ...shelf.hiddenAlbums].filter((a) => Boolean(a.coverUrl))
+    const normText = (v: string | undefined): string =>
+      (v ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+    const normCover = (url: string | undefined): string =>
+      (url ?? '')
+        .trim()
+        .split('?')[0]
+        .replace(/\/\d+x\d+[^/]*\.(jpg|jpeg|png|webp)$/i, '/artwork')
+        .toLowerCase()
+
+    const seenIds = new Set<string>()
+    const seenTitleArtist = new Set<string>()
+    const seenTitleCover = new Set<string>()
+    const deduped: Album[] = []
+
+    for (const alb of [...shelf.visibleAlbums, ...shelf.hiddenAlbums]) {
+      if (!alb.coverUrl) continue
+      const nt = normText(alb.title)
+      const na = normText(alb.artist)
+      const nc = normCover(alb.coverUrl)
+      const taKey = nt && na ? `${nt}::${na}` : ''
+      const tcKey = nt && nc ? `${nt}::${nc}` : ''
+
+      if (seenIds.has(alb.id)) continue
+      if (taKey && seenTitleArtist.has(taKey)) continue
+      if (tcKey && seenTitleCover.has(tcKey)) continue
+
+      seenIds.add(alb.id)
+      if (taKey) seenTitleArtist.add(taKey)
+      if (tcKey) seenTitleCover.add(tcKey)
+      deduped.push(alb)
+    }
+
+    return deduped
   }, [space.shelf])
 
   // Progressively analyze album cover hues (cached instantly in localStorage on repeat visits)
@@ -341,6 +376,60 @@ export const ColorWheelView: React.FC<ColorWheelViewProps> = ({ isActive, onPale
       }
     }
   }
+
+  // Smooth mouse-wheel hue dial rotation when hovering anywhere over the color wheel
+  const wheelPendingRafRef = useRef<number>(0)
+  useEffect(() => {
+    const el = wheelRef.current
+    if (!el) return
+    const onNativeWheel = (e: WheelEvent) => {
+      const rawDelta =
+        Math.abs(e.deltaY) >= Math.abs(e.deltaX)
+          ? e.deltaMode === 1
+            ? e.deltaY * 32
+            : e.deltaY
+          : e.deltaMode === 1
+            ? e.deltaX * 32
+            : e.deltaX
+      if (Math.abs(rawDelta) < 0.5) return
+      e.preventDefault()
+      e.stopPropagation()
+
+      stopRouletteSpin()
+      const stepDeg = Math.max(-24, Math.min(24, rawDelta * 0.14))
+      const nextAngle = liveAngleRef.current + stepDeg
+      const normHue = ((Math.round(nextAngle) % 360) + 360) % 360
+      liveAngleRef.current = nextAngle
+
+      // Immediate GPU transform + live tint update for zero-lag dial feel
+      if (orbitRef.current) {
+        orbitRef.current.style.transform = `rotate(${nextAngle.toFixed(2)}deg)`
+      }
+      const liveColor = `hsl(${normHue}, 82%, 58%)`
+      if (knobRef.current) knobRef.current.style.background = liveColor
+      if (hubDotRef.current) hubDotRef.current.style.background = liveColor
+
+      if (!wheelPendingRafRef.current) {
+        wheelPendingRafRef.current = requestAnimationFrame(() => {
+          wheelPendingRafRef.current = 0
+          const committedAngle = liveAngleRef.current
+          const committedHue = ((Math.round(committedAngle) % 360) + 360) % 360
+          setMonoMode(false)
+          setDisplayHue(committedAngle)
+          setSelectedHue(committedHue)
+        })
+      }
+    }
+
+    el.addEventListener('wheel', onNativeWheel, { passive: false })
+    return () => {
+      el.removeEventListener('wheel', onNativeWheel)
+      if (wheelPendingRafRef.current) {
+        cancelAnimationFrame(wheelPendingRafRef.current)
+        wheelPendingRafRef.current = 0
+      }
+    }
+  }, [stopRouletteSpin])
 
   const matchedAlbums = useMemo(
     () => sortAlbumsByChroma(allAlbums, chromaMap, selectedHue, monoMode),

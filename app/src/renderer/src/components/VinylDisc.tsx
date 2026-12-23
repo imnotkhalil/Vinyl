@@ -47,7 +47,7 @@ function buildGrooveSpecs(): GrooveSpec[] {
 
 const GROOVE_SPECS = buildGrooveSpecs()
 
-export const VinylDisc: React.FC<VinylDiscProps> = ({
+const VinylDiscInner: React.FC<VinylDiscProps> = ({
   track,
   isPlaying,
   material,
@@ -640,3 +640,22 @@ export const VinylDisc: React.FC<VinylDiscProps> = ({
     </div>
   )
 }
+
+export const VinylDisc = React.memo(
+  VinylDiscInner,
+  (prev, next) =>
+    prev.track?.id === next.track?.id &&
+    prev.track?.title === next.track?.title &&
+    prev.track?.artist === next.track?.artist &&
+    prev.track?.coverUrl === next.track?.coverUrl &&
+    prev.isPlaying === next.isPlaying &&
+    prev.material === next.material &&
+    prev.palette.vinylTint === next.palette.vinylTint &&
+    prev.palette.accent === next.palette.accent &&
+    prev.palette.bgPrimary === next.palette.bgPrimary &&
+    prev.sideLabel === next.sideLabel &&
+    prev.isFlipping === next.isFlipping &&
+    prev.compact === next.compact &&
+    prev.centerCoverUrl === next.centerCoverUrl &&
+    prev.frameless === next.frameless
+)

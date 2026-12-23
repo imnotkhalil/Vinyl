@@ -97,6 +97,8 @@ export class VinylAudioEngine {
   private appleTime = 0
   private appleDuration = 0
   private appleLastSyncPerf = 0
+  private appleSeekTarget = 0
+  private appleSeekGuardUntil = 0
   private appleEndedFired = false
   private unsubAppleState: (() => void) | null = null
   private mediaSessionSeq = 0
@@ -116,9 +118,25 @@ export class VinylAudioEngine {
       this.unsubAppleState = window.vinylAPI.onApplePlaybackState((ev) => {
         if (!this.appleMode || this.switchingTrack) return
         const dur = ev.duration > 0 ? ev.duration : this.currentTrack?.duration ?? this.appleDuration
-        this.appleTime = Math.max(0, ev.currentTime)
         this.appleDuration = dur
-        this.appleLastSyncPerf = performance.now()
+        const now = performance.now()
+        if (this.appleSeekGuardUntil > 0) {
+          if (Math.abs(ev.currentTime - this.appleSeekTarget) <= 4) {
+            this.appleSeekGuardUntil = 0
+            this.appleTime = Math.max(0, ev.currentTime)
+            this.appleLastSyncPerf = now
+          } else if (now < this.appleSeekGuardUntil) {
+            // Ignore stale pre-seek poll tick while MusicKit/WebView2 locks onto the new HLS segment
+            return
+          } else {
+            this.appleSeekGuardUntil = 0
+            this.appleTime = Math.max(0, ev.currentTime)
+            this.appleLastSyncPerf = now
+          }
+        } else {
+          this.appleTime = Math.max(0, ev.currentTime)
+          this.appleLastSyncPerf = now
+        }
         if (this.applePlaying !== ev.isPlaying) {
           this.applePlaying = ev.isPlaying
           this.callbacks.onPlayStateChange(ev.isPlaying)
@@ -559,6 +577,7 @@ export class VinylAudioEngine {
     if (this.appleMode) {
       this.appleMode = false
       this.applePlaying = false
+      this.appleSeekGuardUntil = 0
       void window.vinylAPI?.applePlaybackStop()
     }
     if (keepOutgoingForCrossfade) {
@@ -636,6 +655,7 @@ export class VinylAudioEngine {
       this.appleTime = 0
       this.appleDuration = track.duration || 0
       this.appleLastSyncPerf = performance.now()
+      this.appleSeekGuardUntil = 0
       this.appleEndedFired = false
       this.updateMediaSessionMetadata(track)
 
@@ -669,6 +689,7 @@ export class VinylAudioEngine {
     if (this.appleMode) {
       this.appleMode = false
       this.applePlaying = false
+      this.appleSeekGuardUntil = 0
       void window.vinylAPI?.applePlaybackStop()
     }
 
@@ -803,6 +824,8 @@ export class VinylAudioEngine {
       const dur = this.appleDuration > 0 ? this.appleDuration : this.currentTrack?.duration ?? 0
       const clamped = dur > 0 ? Math.max(0, Math.min(dur - 0.1, timeSec)) : Math.max(0, timeSec)
       this.appleTime = clamped
+      this.appleSeekTarget = clamped
+      this.appleSeekGuardUntil = performance.now() + 2800
       this.appleLastSyncPerf = performance.now()
       void window.vinylAPI?.applePlaybackSeek(clamped)
       this.callbacks.onTimeUpdate(clamped, dur)

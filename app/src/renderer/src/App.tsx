@@ -523,7 +523,7 @@ export const App: React.FC = () => {
                 key="persistent-search"
                 className={`view-layer-overlay is-search ${exitingToShelf === 'search' ? 'is-exiting' : ''} ${
                   searchUnderOverlay ? 'is-under-overlay' : ''
-                }`}
+                } ${exitingToSearch ? 'is-returning-from-upper' : ''}`}
                 aria-hidden={activeView !== 'search'}
               >
                 <SearchOverlay />

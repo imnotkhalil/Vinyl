@@ -504,6 +504,36 @@ export const SettingsDrawer: React.FC = () => {
                 onChange={(e) => void updateSettings({ showLyricTranslation: e.target.checked })}
               />
             </label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingTop: 2 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
+                <span>分栏全屏歌词大小</span>
+                <span style={{ fontSize: 12, opacity: 0.72, fontVariantNumeric: 'tabular-nums' }}>
+                  {Math.round((settings.splitLyricsFontScale ?? 1) * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0.75}
+                max={1.35}
+                step={0.01}
+                value={Math.min(1.35, Math.max(0.75, settings.splitLyricsFontScale ?? 1))}
+                onChange={(e) =>
+                  previewSettings({ splitLyricsFontScale: Number(e.target.value) })
+                }
+                onPointerUp={(e) =>
+                  void updateSettings({
+                    splitLyricsFontScale: Number((e.target as HTMLInputElement).value)
+                  })
+                }
+                onKeyUp={(e) =>
+                  void updateSettings({
+                    splitLyricsFontScale: Number((e.target as HTMLInputElement).value)
+                  })
+                }
+                className="btn-mat-range"
+                aria-label="分栏全屏歌词大小"
+              />
+            </div>
             <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 13 }}>
               <span>固定展开播放页底部控制胶囊</span>
               <input

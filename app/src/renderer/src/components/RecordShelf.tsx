@@ -14,6 +14,7 @@ import {
   FolderPlus,
   LayoutGrid,
   Loader2,
+  Palette,
   Pause,
   Play,
   Plus,
@@ -33,6 +34,7 @@ import {
 } from '../../../shared/types'
 import { useAppStore, type OpenDetailOrigin } from '../store/useAppStore'
 import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/windowVisibility'
+import { extractAlbumChroma, getCachedAlbumChroma } from '../utils/albumChroma'
 import { extractPaletteFromUrl } from '../utils/colorExtractor'
 import { CoverArt } from './CoverArt'
 import { ColorWheelView, buildColorWheelTheme } from './ColorWheelView'
@@ -98,6 +100,7 @@ function clampPos(pos: number, count: number): number {
 interface CoverFlowStageProps {
   isActive: boolean
   sourceKey: string
+  sortKey?: string
   items: CoverFlowItem[]
   initialIndex: number
   focusId?: string
@@ -120,6 +123,7 @@ interface CoverFlowStageProps {
 const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
   isActive,
   sourceKey,
+  sortKey = 'default',
   items,
   initialIndex,
   focusId,
@@ -156,7 +160,10 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     items: CoverFlowItem[]
     keepCount: number
   } | null>(null)
-  const displayItems = collapseSnapshot ? collapseSnapshot.items : items
+  const [reorderSnapshot, setReorderSnapshot] = useState<CoverFlowItem[] | null>(null)
+  const displayItems = collapseSnapshot
+    ? collapseSnapshot.items
+    : reorderSnapshot ?? items
   const itemsCountRef = useRef(displayItems.length)
   itemsCountRef.current = displayItems.length
   const latestItemsRef = useRef(items)
@@ -243,6 +250,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
   const wheelSnapTimerRef = useRef<number | null>(null)
   const saveTimerRef = useRef<number | null>(null)
   const expandTimerRef = useRef<number | null>(null)
+  const wakeLoopRef = useRef<() => void>(() => {})
   const prevItemsRef = useRef<CoverFlowItem[]>(items)
   const prevItemsLenRef = useRef<number>(items.length)
   const [expandRevealFrom, setExpandRevealFrom] = useState<number | null>(null)
@@ -250,80 +258,280 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
   const foldCollapseRef = useRef({
     active: false,
     finishing: false,
+    inPlace: false,
     keepCount: 0,
+    prevCount: 0,
     startAt: 0,
-    durationMs: 560,
+    tuckMs: 380,
     startPos: 0,
     targetPos: 0,
-    progress: 0,
-    rawProgress: 0
+    tuckProgress: 0,
+    rawProgress: 0,
+    auraSynced: false
   })
+
+  const reorderAnimRef = useRef({
+    active: false,
+    phase: 'out' as 'out' | 'in',
+    startAt: 0,
+    outMs: 220,
+    inMs: 360,
+    progress: 0,
+    fromPos: 0,
+    toPos: 0
+  })
+
+  const computeCoverPose = useCallback((d: number, size: number) => {
+    const absD = Math.abs(d)
+    const sign = d === 0 ? 0 : d > 0 ? 1 : -1
+
+    let tx: number
+    let tz: number
+    let rotY: number
+    let sc: number
+
+    if (absD <= 1) {
+      const turn = Math.sin(absD * Math.PI * 0.5)
+      tx = sign * size * 0.72 * Math.pow(absD, 0.85)
+      tz = -size * 0.42 * (1 - Math.cos(absD * Math.PI * 0.5))
+      rotY = -sign * 63 * turn
+      sc = 1 - 0.13 * absD
+    } else {
+      tx = sign * (size * 0.72 + (absD - 1) * size * 0.245)
+      tz = -size * 0.42 - (absD - 1) * 15
+      rotY = -sign * 63
+      sc = Math.max(0.75, 0.87 - (absD - 1) * 0.011)
+    }
+
+    const opacity = absD <= 6.2 ? 1 : Math.max(0, 1 - (absD - 6.2) / 1.8)
+    const zIndex = Math.round(600 - absD * 22)
+    return { absD, tx, tz, rotY, sc, opacity, zIndex }
+  }, [])
 
   const layoutCards = useCallback((pos: number) => {
     const size = coverSizeRef.current
     const fc = foldCollapseRef.current
-    const count = fc.active ? Math.max(1, fc.keepCount) : itemsCountRef.current
     const keepLast = Math.max(0, fc.keepCount - 1)
-    const keepLastZ = Math.round(600 - Math.abs(keepLast - pos) * 22)
+    const effectiveCount = fc.active
+      ? Math.max(1, fc.prevCount + (fc.keepCount - fc.prevCount) * fc.tuckProgress)
+      : itemsCountRef.current
 
     // Update Leica scrubber thumb directly in DOM at 120fps
-    if (thumbRef.current && count > 1) {
-      const ratio = Math.max(0, Math.min(1, pos / (count - 1)))
+    if (thumbRef.current && effectiveCount > 1) {
+      const ratio = fc.active && fc.inPlace
+        ? Math.max(
+            0,
+            Math.min(
+              1,
+              (fc.startPos / Math.max(1, fc.prevCount - 1)) * (1 - fc.tuckProgress) +
+                1 * fc.tuckProgress
+            )
+          )
+        : Math.max(0, Math.min(1, pos / (effectiveCount - 1)))
       thumbRef.current.style.left = `${(ratio * 100).toFixed(3)}%`
     } else if (thumbRef.current) {
       thumbRef.current.style.left = '50%'
     }
 
-    cardRefs.current.forEach((el, idx) => {
-      const isFoldingOut = fc.active && idx >= fc.keepCount
+    // Direct in-place collapse when user is past #30 (zero long rewind across dozens of albums):
+    // Side albums around the current album fold directly into the current center album, then #30 & its left wing unfurl cleanly.
+    if (fc.active && fc.inPlace) {
+      const p = fc.rawProgress
+      const curIdx = Math.round(fc.startPos)
+      const easeInOut = (u: number) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2)
+      const easeOut = (u: number) => 1 - Math.pow(1 - u, 3)
+      const tuck1 = easeInOut(Math.min(1, Math.max(0, p / 0.56)))
+      const reveal2 = easeOut(Math.min(1, Math.max(0, (p - 0.4) / 0.6)))
+      const smoothP = easeInOut(p)
 
-      if (isFoldingOut) {
-        // Zero-ghosting accordion fold-tuck:
-        // Extra sleeves (#31+) stay locked to their original index relative to startPos (never turning face-forward on #30),
-        // fold steeply into the rack (-72deg), compact tightly, and fade cleanly to 0 BEFORE #30 enters center stage!
-        const orderFromEdge = Math.max(0, idx - fc.keepCount)
-        const stagger = fc.startPos > keepLast ? 0 : Math.min(0.18, orderFromEdge * 0.025)
-        const fadeWindow = fc.startPos > keepLast ? 0.38 : 0.62
-        const localP = Math.min(1, Math.max(0, (fc.rawProgress - stagger) / fadeWindow))
-        const foldEase = 1 - Math.pow(1 - localP, 2.4)
+      cardRefs.current.forEach((el, idx) => {
+        const shade = shadeRefs.current.get(idx)
+        const refl = reflectionRefs.current.get(idx)
 
-        // Anchor each folding card from its exact pre-collapse slot so frame 0 has ZERO jump
-        const dStart = idx - fc.startPos
-        const absStart = Math.abs(dStart)
-        const signStart = dStart === 0 ? 0 : dStart > 0 ? 1 : -1
+        if (idx >= fc.keepCount) {
+          const base = computeCoverPose(idx - fc.startPos, size)
+          if (idx === curIdx) {
+            // Current focal album stays grounded at center while neighbors tuck behind it, then slips behind #30
+            const settle = Math.min(1, p / 0.44)
+            const dissolve = Math.min(1, Math.max(0, (p - 0.44) / 0.26))
+            const tz = -14 * settle - 40 * dissolve
+            const sc = 1 - 0.04 * settle - 0.08 * dissolve
+            const opacity = Math.max(0, 1 - dissolve)
+            const zIndex = p < 0.44 ? 600 : 550
 
-        let baseTx: number
-        let baseTz: number
-        let baseRotY: number
-        let baseSc: number
-        if (absStart <= 1) {
-          const turn = Math.sin(absStart * Math.PI * 0.5)
-          baseTx = signStart * size * 0.72 * Math.pow(absStart, 0.85)
-          baseTz = -size * 0.42 * (1 - Math.cos(absStart * Math.PI * 0.5))
-          baseRotY = -signStart * 63 * turn
-          baseSc = 1 - 0.13 * absStart
-        } else {
-          baseTx = signStart * (size * 0.72 + (absStart - 1) * size * 0.245)
-          baseTz = -size * 0.42 - (absStart - 1) * 15
-          baseRotY = -signStart * 63
-          baseSc = Math.max(0.75, 0.87 - (absStart - 1) * 0.011)
+            el.style.transform = `translate3d(0px, 0, ${tz.toFixed(2)}px) rotateY(0deg) scale(${sc.toFixed(4)})`
+            el.style.zIndex = String(zIndex)
+            el.style.opacity = opacity.toFixed(3)
+            el.style.visibility = opacity <= 0.002 ? 'hidden' : 'visible'
+            if (shade) shade.style.opacity = (0.35 * dissolve).toFixed(3)
+            if (refl) refl.style.opacity = Math.max(0, 1 - Math.min(1, p / 0.58)).toFixed(3)
+            return
+          }
+
+          // Extra wing sleeves around current album tuck directly behind current center album
+          const orderFromCur = Math.min(14, Math.abs(idx - curIdx))
+          const tx = base.tx * (1 - tuck1)
+          const tz = base.tz + (-20 - orderFromCur * 3 - base.tz) * tuck1
+          const rotY = base.rotY * (1 - tuck1)
+          const sc = base.sc + (0.9 - base.sc) * tuck1
+          const zIndex = 580 - orderFromCur * 6
+          const tuckAlpha = tuck1 < 0.66 ? 1 : Math.max(0, 1 - (tuck1 - 0.66) / 0.34)
+          const opacity = base.opacity * tuckAlpha
+
+          el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, ${tz.toFixed(2)}px) rotateY(${rotY.toFixed(2)}deg) scale(${sc.toFixed(4)})`
+          el.style.zIndex = String(zIndex)
+          el.style.opacity = opacity.toFixed(3)
+          el.style.visibility = opacity <= 0.002 ? 'hidden' : 'visible'
+          if (shade) {
+            const baseShade =
+              base.absD < 0.04 ? 0 : Math.min(0.58, base.absD * 0.105 + Math.min(0.24, base.absD * 0.26))
+            shade.style.opacity = Math.min(0.84, baseShade + (0.82 - baseShade) * tuck1).toFixed(3)
+          }
+          if (refl) refl.style.opacity = Math.max(0, 1 - tuck1 / 0.58).toFixed(3)
+          return
         }
 
-        const baseOpacity =
-          absStart <= 6.2 ? 1 : Math.max(0, 1 - (absStart - 6.2) / 1.8)
+        // Kept sleeves (#1..#30): if already visible on the left wing, glide smoothly to destination;
+        // otherwise remain hidden until extra sleeves tuck away, then unfurl cleanly from behind #30.
+        const startBase = computeCoverPose(idx - fc.startPos, size)
+        const dest = computeCoverPose(idx - keepLast, size)
+        if (startBase.opacity > 0.01) {
+          const tx = startBase.tx + (dest.tx - startBase.tx) * smoothP
+          const tz = startBase.tz + (dest.tz - startBase.tz) * smoothP
+          const rotY = startBase.rotY + (dest.rotY - startBase.rotY) * smoothP
+          const sc = startBase.sc + (dest.sc - startBase.sc) * smoothP
+          const opacity = startBase.opacity + (dest.opacity - startBase.opacity) * smoothP
+          const zIndex = idx === keepLast && p >= 0.44 ? 600 : Math.round(startBase.zIndex + (dest.zIndex - startBase.zIndex) * smoothP)
 
-        // Fold inward like a closing fan/accordion toward the right rack edge, never crossing over #30
-        const pullIn =
-          fc.startPos > keepLast
-            ? size * (0.28 + Math.min(4, Math.abs(dStart)) * 0.08) * foldEase
-            : Math.min(baseTx * 0.58, size * (0.34 + orderFromEdge * 0.14)) * foldEase
-        const tx = baseTx - pullIn
-        const tz = baseTz - (120 + Math.min(8, orderFromEdge) * 12) * foldEase
-        const rotY = baseRotY + (-74 - baseRotY) * foldEase
-        const sc = baseSc * (1 - 0.18 * foldEase)
-        // Reach full 0 opacity smoothly before #25..#30 emerge -> ZERO overlap / ghosting
-        const opacity = baseOpacity * Math.max(0, 1 - Math.pow(localP, 1.15))
-        const zIndex = Math.min(keepLastZ - 20 - Math.min(40, orderFromEdge), Math.round(400 - absStart * 20))
+          el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, ${tz.toFixed(2)}px) rotateY(${rotY.toFixed(2)}deg) scale(${sc.toFixed(4)})`
+          el.style.zIndex = String(zIndex)
+          el.style.opacity = opacity.toFixed(3)
+          el.style.visibility = opacity <= 0.002 ? 'hidden' : 'visible'
+          if (shade) {
+            const s0 = startBase.absD < 0.04 ? 0 : Math.min(0.58, startBase.absD * 0.105 + Math.min(0.24, startBase.absD * 0.26))
+            const s1 = dest.absD < 0.04 ? 0 : Math.min(0.58, dest.absD * 0.105 + Math.min(0.24, dest.absD * 0.26))
+            shade.style.opacity = (s0 + (s1 - s0) * smoothP).toFixed(3)
+          }
+          if (refl && refl.style.opacity !== '') refl.style.opacity = ''
+          return
+        }
+
+        if (p <= 0.4) {
+          el.style.opacity = '0'
+          el.style.visibility = 'hidden'
+          el.style.zIndex = '480'
+          if (refl) refl.style.opacity = '0'
+          return
+        }
+
+        if (idx === keepLast) {
+          const tz = -22 * (1 - reveal2)
+          const sc = 0.94 + 0.06 * reveal2
+          const opacity = Math.min(1, (p - 0.4) / 0.24)
+          el.style.transform = `translate3d(0px, 0, ${tz.toFixed(2)}px) rotateY(0deg) scale(${sc.toFixed(4)})`
+          el.style.zIndex = '600'
+          el.style.opacity = opacity.toFixed(3)
+          el.style.visibility = opacity <= 0.002 ? 'hidden' : 'visible'
+          if (shade) shade.style.opacity = '0'
+          if (refl) refl.style.opacity = opacity.toFixed(3)
+          return
+        }
+
+        const tx = dest.tx * reveal2
+        const tz = -24 + (dest.tz + 24) * reveal2
+        const rotY = dest.rotY * reveal2
+        const sc = 0.9 + (dest.sc - 0.9) * reveal2
+        const alpha = Math.min(1, Math.max(0, (p - 0.48) / 0.3))
+        const opacity = dest.opacity * alpha
+
+        el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, ${tz.toFixed(2)}px) rotateY(${rotY.toFixed(2)}deg) scale(${sc.toFixed(4)})`
+        el.style.zIndex = String(dest.zIndex)
+        el.style.opacity = opacity.toFixed(3)
+        el.style.visibility = opacity <= 0.002 ? 'hidden' : 'visible'
+        if (shade) {
+          const shadeAlpha =
+            dest.absD < 0.04 ? 0 : Math.min(0.58, dest.absD * 0.105 + Math.min(0.24, dest.absD * 0.26))
+          shade.style.opacity = shadeAlpha.toFixed(3)
+        }
+        if (refl) refl.style.opacity = alpha.toFixed(3)
+      })
+      return
+    }
+
+    const lastPose = fc.active ? computeCoverPose(keepLast - pos, size) : null
+    const ra = reorderAnimRef.current
+
+    if (!fc.active && ra.active) {
+      const u = ra.progress
+      cardRefs.current.forEach((el, idx) => {
+        const base = computeCoverPose(idx - pos, size)
+        const shade = shadeRefs.current.get(idx)
+        const refl = reflectionRefs.current.get(idx)
+
+        if (ra.phase === 'out') {
+          const delay = Math.min(0.22, base.absD * 0.032)
+          const local = Math.min(1, Math.max(0, (u - delay) / Math.max(0.2, 1 - delay)))
+          const ease = local * local * (3 - 2 * local)
+          const tx = base.tx * (1 - 0.28 * ease)
+          const tz = base.tz - 76 * ease
+          const rotY = base.rotY * (1 + 0.14 * ease)
+          const sc = base.sc * (1 - 0.09 * ease)
+          const opacity = base.opacity * (1 - ease)
+
+          el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, ${tz.toFixed(2)}px) rotateY(${rotY.toFixed(2)}deg) scale(${sc.toFixed(4)})`
+          el.style.zIndex = String(base.zIndex)
+          el.style.opacity = opacity.toFixed(3)
+          el.style.visibility = opacity <= 0.002 ? 'hidden' : 'visible'
+          if (shade) {
+            const baseShade =
+              base.absD < 0.04 ? 0 : Math.min(0.58, base.absD * 0.105 + Math.min(0.24, base.absD * 0.26))
+            shade.style.opacity = Math.min(0.75, baseShade + 0.32 * ease).toFixed(3)
+          }
+          if (refl) refl.style.opacity = Math.max(0, 1 - ease * 1.15).toFixed(3)
+          return
+        }
+
+        // Phase 'in': center album leads first, outer spectrum sleeves fan outward in a silky 3D ripple wave
+        const delay = Math.min(0.26, base.absD * 0.042)
+        const local = Math.min(1, Math.max(0, (u - delay) / Math.max(0.2, 1 - delay)))
+        const ease = 1 - Math.pow(1 - local, 3.2)
+        const tx = base.tx * (0.68 + 0.32 * ease)
+        const tz = base.tz - 68 * (1 - ease)
+        const rotY = base.rotY * (1.14 - 0.14 * ease)
+        const sc = base.sc * (0.91 + 0.09 * ease)
+        const opacity = base.opacity * Math.min(1, local * 1.35)
+
+        el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, ${tz.toFixed(2)}px) rotateY(${rotY.toFixed(2)}deg) scale(${sc.toFixed(4)})`
+        el.style.zIndex = String(base.zIndex)
+        el.style.opacity = opacity.toFixed(3)
+        el.style.visibility = opacity <= 0.002 ? 'hidden' : 'visible'
+        if (shade) {
+          const baseShade =
+            base.absD < 0.04 ? 0 : Math.min(0.58, base.absD * 0.105 + Math.min(0.24, base.absD * 0.26))
+          shade.style.opacity = (baseShade + 0.24 * (1 - ease)).toFixed(3)
+        }
+        if (refl) refl.style.opacity = Math.min(1, local * 1.25).toFixed(3)
+      })
+      return
+    }
+
+    cardRefs.current.forEach((el, idx) => {
+      const base = computeCoverPose(idx - pos, size)
+      const isFoldingOut = fc.active && idx >= fc.keepCount && lastPose !== null && fc.tuckProgress > 0
+
+      if (isFoldingOut && lastPose) {
+        // True physical 3D accordion tuck behind opaque sleeve #30:
+        // Extra sleeves (#31+) glide smoothly behind #30 in strict back-to-front order (zero crossfade/ghosting),
+        // darken naturally into #30's shadow, and dissolve only once fully occluded behind #30's cover.
+        const t = fc.tuckProgress
+        const orderDepth = Math.min(18, idx - keepLast)
+        const tx = base.tx + (lastPose.tx - base.tx) * t
+        const tz = base.tz + (lastPose.tz - 20 - orderDepth * 2.5 - base.tz) * t
+        const rotY = base.rotY + (lastPose.rotY - base.rotY) * t
+        const sc = base.sc + (lastPose.sc * 0.91 - base.sc) * t
+        const zIndex = Math.min(base.zIndex, lastPose.zIndex - 1 - orderDepth)
+        const tuckAlpha = t < 0.72 ? 1 : Math.max(0, 1 - (t - 0.72) / 0.28)
+        const opacity = base.opacity * tuckAlpha
 
         el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, ${tz.toFixed(2)}px) rotateY(${rotY.toFixed(2)}deg) scale(${sc.toFixed(4)})`
         el.style.zIndex = String(zIndex)
@@ -332,61 +540,43 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
 
         const shade = shadeRefs.current.get(idx)
         if (shade) {
-          shade.style.opacity = Math.min(0.78, 0.22 + 0.56 * foldEase).toFixed(3)
+          const baseShade =
+            base.absD < 0.04 ? 0 : Math.min(0.58, base.absD * 0.105 + Math.min(0.24, base.absD * 0.26))
+          shade.style.opacity = Math.min(0.84, baseShade + (0.82 - baseShade) * t).toFixed(3)
+        }
+        const refl = reflectionRefs.current.get(idx)
+        if (refl) {
+          refl.style.opacity = Math.max(0, 1 - t / 0.65).toFixed(3)
         }
         return
       }
 
-      const d = idx - pos
-      const absD = Math.abs(d)
-      const sign = d === 0 ? 0 : d > 0 ? 1 : -1
-
-      let tx: number
-      let tz: number
-      let rotY: number
-      let sc: number
-
-      if (absD <= 1) {
-        const turn = Math.sin(absD * Math.PI * 0.5)
-        tx = sign * size * 0.72 * Math.pow(absD, 0.85)
-        tz = -size * 0.42 * (1 - Math.cos(absD * Math.PI * 0.5))
-        rotY = -sign * 63 * turn
-        sc = 1 - 0.13 * absD
-      } else {
-        tx = sign * (size * 0.72 + (absD - 1) * size * 0.245)
-        tz = -size * 0.42 - (absD - 1) * 15
-        rotY = -sign * 63
-        sc = Math.max(0.75, 0.87 - (absD - 1) * 0.011)
-      }
-
-      let opacity =
-        absD <= 6.2 ? 1 : Math.max(0, 1 - (absD - 6.2) / 1.8)
-      if (fc.active && fc.startPos > keepLast) {
-        // Reveal #25..#30 cleanly AFTER folding extra sleeves dissolve so left-wing sleeves never ghost over each other
-        const arriveAlpha = Math.min(1, Math.max(0, (fc.rawProgress - 0.28) / 0.34))
-        opacity *= arriveAlpha
-      }
-      const zIndex = Math.round(600 - absD * 22)
-
-      el.style.transform = `translate3d(${tx.toFixed(2)}px, 0, ${tz.toFixed(2)}px) rotateY(${rotY.toFixed(2)}deg) scale(${sc.toFixed(4)})`
-      el.style.zIndex = String(zIndex)
-      el.style.opacity = opacity.toFixed(3)
-      el.style.visibility = opacity <= 0.002 ? 'hidden' : 'visible'
+      el.style.transform = `translate3d(${base.tx.toFixed(2)}px, 0, ${base.tz.toFixed(2)}px) rotateY(${base.rotY.toFixed(2)}deg) scale(${base.sc.toFixed(4)})`
+      el.style.zIndex = String(base.zIndex)
+      el.style.opacity = base.opacity.toFixed(3)
+      el.style.visibility = base.opacity <= 0.002 ? 'hidden' : 'visible'
 
       const shade = shadeRefs.current.get(idx)
       if (shade) {
         const shadeAlpha =
-          absD < 0.04 ? 0 : Math.min(0.58, absD * 0.105 + Math.min(0.24, absD * 0.26))
+          base.absD < 0.04 ? 0 : Math.min(0.58, base.absD * 0.105 + Math.min(0.24, base.absD * 0.26))
         shade.style.opacity = shadeAlpha.toFixed(3)
       }
+      const refl = reflectionRefs.current.get(idx)
+      if (refl && refl.style.opacity !== '') {
+        refl.style.opacity = ''
+      }
     })
-  }, [])
+  }, [computeCoverPose])
 
-  // Reset / restore position cleanly when switching source or tab, and smoothly animate >30 album expand/collapse
+  // Reset / restore position cleanly when switching source or tab, and smoothly animate sort switches & >30 album expand/collapse
   const lastSourceKeyRef = useRef(sourceKey)
+  const lastSortKeyRef = useRef(sortKey)
   useLayoutEffect(() => {
     const isSourceSwitch = lastSourceKeyRef.current !== sourceKey
+    const isSortSwitch = !isSourceSwitch && lastSortKeyRef.current !== sortKey
     lastSourceKeyRef.current = sourceKey
+    lastSortKeyRef.current = sortKey
     const prevItems = prevItemsRef.current
     const prevLen = prevItemsLenRef.current
     prevItemsRef.current = items
@@ -401,8 +591,12 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
         expandTimerRef.current = null
       }
       foldCollapseRef.current.active = false
-      foldCollapseRef.current.progress = 0
+      foldCollapseRef.current.finishing = false
+      foldCollapseRef.current.tuckProgress = 0
+      reorderAnimRef.current.active = false
+      reorderAnimRef.current.progress = 0
       setCollapseSnapshot(null)
+      setReorderSnapshot(null)
       setExpandRevealFrom(null)
       setRailMorphing(false)
       const nextIdx = resolveInitialIdx()
@@ -416,6 +610,47 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
       return
     }
 
+    if (isSortSwitch && prevItems.length > 0 && items.length > 0) {
+      if (expandTimerRef.current) {
+        window.clearTimeout(expandTimerRef.current)
+        expandTimerRef.current = null
+      }
+      foldCollapseRef.current.active = false
+      foldCollapseRef.current.finishing = false
+      foldCollapseRef.current.tuckProgress = 0
+      setCollapseSnapshot(null)
+      setExpandRevealFrom(null)
+      setHoveredCenter(false)
+
+      // Pre-decode the incoming first 8 covers so Phase 2 fan-out arrives 100% crisp with zero pop-in
+      for (let i = 0; i < Math.min(8, items.length); i++) {
+        const url = resolveFlowCoverUrl(items[i]?.coverUrl)
+        if (url) {
+          const img = new Image()
+          img.src = url
+        }
+      }
+
+      setRailMorphing(true)
+      setReorderSnapshot(prevItems)
+      reorderAnimRef.current = {
+        active: true,
+        phase: 'out',
+        startAt: performance.now(),
+        outMs: 220,
+        inMs: 360,
+        progress: 0,
+        fromPos: m.pos,
+        toPos: 0
+      }
+      m.dragging = false
+      m.velocity = 0
+      m.target = m.pos
+      layoutCards(m.pos)
+      wakeLoopRef.current()
+      return
+    }
+
     const curIdx = clampPos(Math.round(m.pos), Math.max(1, prevLen))
     const isExpanding = prevLen > 0 && items.length > prevLen
     const isCollapsing = prevLen > 0 && items.length < prevLen
@@ -423,7 +658,8 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     if (isExpanding) {
       if (expandTimerRef.current) window.clearTimeout(expandTimerRef.current)
       foldCollapseRef.current.active = false
-      foldCollapseRef.current.progress = 0
+      foldCollapseRef.current.finishing = false
+      foldCollapseRef.current.tuckProgress = 0
       setCollapseSnapshot(null)
       setExpandRevealFrom(prevLen)
       setRailMorphing(true)
@@ -442,36 +678,73 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
         m.target = clampPos(curIdx, items.length)
       }
       layoutCards(m.pos)
+      wakeLoopRef.current()
       return
     }
 
     if (isCollapsing) {
       if (expandTimerRef.current) window.clearTimeout(expandTimerRef.current)
       setExpandRevealFrom(null)
-      setRailMorphing(true)
 
-      // Keep extra cards mounted during the 3D accordion fold-tuck animation so they fold behind #30 cleanly
       const keepCount = items.length
       const keepLast = Math.max(0, keepCount - 1)
       const startPos = m.pos
       const targetPos = Math.min(startPos, keepLast)
-      const durationMs = startPos > keepLast ? 580 : 440
+      const hasVisibleExtras = startPos + WINDOW_RADIUS >= keepCount
 
+      if (!hasVisibleExtras) {
+        // Extra sleeves (#31+) are completely offscreen to the right; no visual tuck needed
+        foldCollapseRef.current.active = false
+        foldCollapseRef.current.finishing = false
+        foldCollapseRef.current.tuckProgress = 0
+        setCollapseSnapshot(null)
+        setRailMorphing(true)
+        expandTimerRef.current = window.setTimeout(() => {
+          setRailMorphing(false)
+          expandTimerRef.current = null
+        }, 420)
+        m.target = targetPos
+        m.velocity = 0
+        layoutCards(m.pos)
+        return
+      }
+
+      // Pre-decode landing neighborhood around #30 so covers unfurling at center are 100% crisp
+      for (let i = Math.max(0, keepLast - 6); i <= keepLast; i++) {
+        const url = resolveFlowCoverUrl(items[i]?.coverUrl)
+        if (url) {
+          const img = new Image()
+          img.src = url
+        }
+      }
+
+      // Direct in-place collapse when past #30 (no jumping through dozens of intermediate albums);
+      // when already within #1..#30, right-wing extra sleeves (#31+) tuck straight behind #30.
+      const inPlace = startPos > keepLast + 0.01
+      const tuckMs = inPlace ? 480 : 380
+
+      setRailMorphing(true)
+      setHoveredCenter(false)
       setCollapseSnapshot({ items: prevItems, keepCount })
       foldCollapseRef.current = {
         active: true,
         finishing: false,
+        inPlace,
         keepCount,
+        prevCount: prevLen,
         startAt: performance.now(),
-        durationMs,
+        tuckMs,
         startPos,
         targetPos,
-        progress: 0,
-        rawProgress: 0
+        tuckProgress: 0,
+        rawProgress: 0,
+        auraSynced: false
       }
+      m.dragging = false
       m.target = targetPos
       m.velocity = 0
       layoutCards(m.pos)
+      wakeLoopRef.current()
       return
     }
 
@@ -484,7 +757,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     layoutCards(nextIdx)
     onFocusItemChange?.(items[nextIdx] ?? null, nextIdx)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sourceKey, items.length])
+  }, [sourceKey, sortKey, items.length])
 
   // Focus explicitly requested album ONLY when focusNonce increments (e.g., capsule "locate playing album" button),
   // NEVER hijacking the user's pre-player scroll position on ordinary Player -> Home returns!
@@ -502,6 +775,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     if (idx === activeIdxRef.current) return
     motionRef.current.target = idx
     motionRef.current.velocity = 0
+    wakeLoopRef.current()
   }, [isActive, focusId, focusNonce, items, cancelRoulette])
 
   // One-click smooth glide back to the very first album (index 0)
@@ -514,6 +788,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     motionRef.current.dragging = false
     motionRef.current.velocity = 0
     motionRef.current.target = 0
+    wakeLoopRef.current()
   }, [returnFirstSignal, isActive, items.length, cancelRoulette])
 
   // Immediately position any freshly windowed cards before paint (prevents 1-frame flash at origin)
@@ -605,6 +880,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
       auraSynced: false
     }
     onRouletteActiveChange?.(true)
+    wakeLoopRef.current()
   }, [rouletteSignal, isActive, items, onRouletteActiveChange])
 
   useEffect(() => {
@@ -621,8 +897,12 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
   // Notify parent when active item changes + silently pre-decode upcoming outer wing covers
   useEffect(() => {
     if (!isActive) return
-    // During high-speed roulette whip, hold off ambient color extraction until slowing into landing
-    if (!rouletteRef.current.active || rouletteRef.current.auraSynced) {
+    // During high-speed roulette whip, collapse rewind, or sort transition, hold off ambient color extraction until midpoint
+    if (
+      (!rouletteRef.current.active || rouletteRef.current.auraSynced) &&
+      !foldCollapseRef.current.active &&
+      !reorderAnimRef.current.active
+    ) {
       onFocusItemChange?.(items[activeIdx] ?? null, activeIdx)
     }
     for (const offset of [-WINDOW_RADIUS - 1, -WINDOW_RADIUS - 2, WINDOW_RADIUS + 1, WINDOW_RADIUS + 2]) {
@@ -648,6 +928,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     let rafId = 0
     let lastTs = performance.now()
     let backgrounded = isWindowBackgrounded()
+    let idleFrames = 0
 
     const stopLoop = () => {
       if (rafId) {
@@ -675,6 +956,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
       const m = motionRef.current
       const r = rouletteRef.current
       const fc = foldCollapseRef.current
+      const ra = reorderAnimRef.current
       const count = itemsCountRef.current
 
       if (count > 0) {
@@ -682,41 +964,41 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
           if (fc.finishing) {
             // Waiting for React to unmount collapseSnapshot: keep extra cards (#31+) locked invisible so ZERO end-of-collapse flash occurs
             fc.rawProgress = 1
-            fc.progress = 1
+            fc.tuckProgress = 1
             layoutCards(fc.targetPos)
           } else {
-            const rawP = Math.min(1, Math.max(0, (now - fc.startAt) / fc.durationMs))
-            const keepLast = Math.max(0, fc.keepCount - 1)
-            const camP =
-              fc.startPos > keepLast ? Math.min(1, Math.max(0, (rawP - 0.16) / 0.84)) : rawP
-            const camEase = 1 - Math.pow(1 - camP, 3.2)
+            const elapsed = Math.max(0, now - fc.startAt)
+            const rawP = Math.min(1, elapsed / Math.max(1, fc.tuckMs))
             fc.rawProgress = rawP
-            fc.progress = camEase
-            const effectiveStart =
-              fc.startPos > keepLast ? Math.min(fc.startPos, keepLast + 3.2) : fc.startPos
-            m.pos =
-              fc.startPos > keepLast
-                ? effectiveStart + (fc.targetPos - effectiveStart) * camEase
-                : fc.targetPos
+            fc.tuckProgress =
+              rawP < 0.5 ? 4 * rawP * rawP * rawP : 1 - Math.pow(-2 * rawP + 2, 3) / 2
+
+            if (fc.inPlace) {
+              // Stay anchored in-place at startPos during tuck, switching focus cleanly once #30 steps forward
+              m.pos = rawP >= 0.44 ? fc.targetPos : fc.startPos
+              if (rawP >= 0.44 && !fc.auraSynced) {
+                fc.auraSynced = true
+                const targetIdx = clampPos(Math.round(fc.targetPos), Math.max(1, fc.keepCount))
+                if (targetIdx !== activeIdxRef.current) {
+                  activeIdxRef.current = targetIdx
+                  setActiveIdx(targetIdx)
+                  setHoveredCenter(false)
+                }
+                onFocusItemChange?.(latestItemsRef.current[targetIdx] ?? null, targetIdx)
+              }
+            } else {
+              m.pos = fc.targetPos
+            }
+
             m.target = fc.targetPos
             m.velocity = 0
             layoutCards(m.pos)
-
-            const displayIdx =
-              fc.startPos > keepLast && rawP < 0.32
-                ? clampPos(Math.round(fc.startPos), count)
-                : clampPos(Math.round(m.pos), Math.max(1, fc.keepCount))
-            if (displayIdx !== activeIdxRef.current) {
-              activeIdxRef.current = displayIdx
-              setActiveIdx(displayIdx)
-              setHoveredCenter(false)
-            }
 
             if (rawP >= 1) {
               // Keep fc.active = true + fc.finishing = true until React finishes unmounting extra cards in useLayoutEffect!
               fc.finishing = true
               fc.rawProgress = 1
-              fc.progress = 1
+              fc.tuckProgress = 1
               const finalIdx = clampPos(Math.round(fc.targetPos), Math.max(1, fc.keepCount))
               m.pos = finalIdx
               m.target = finalIdx
@@ -727,6 +1009,36 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
               setCollapseSnapshot(null)
               setRailMorphing(false)
               onFocusItemChange?.(latestItemsRef.current[finalIdx] ?? null, finalIdx)
+            }
+          }
+        } else if (ra.active) {
+          const elapsed = Math.max(0, now - ra.startAt)
+          if (ra.phase === 'out') {
+            const u = Math.min(1, elapsed / Math.max(1, ra.outMs))
+            ra.progress = u
+            layoutCards(ra.fromPos)
+            if (u >= 1) {
+              ra.phase = 'in'
+              ra.startAt = now
+              ra.progress = 0
+              m.pos = ra.toPos
+              m.target = ra.toPos
+              m.velocity = 0
+              activeIdxRef.current = ra.toPos
+              setActiveIdx(ra.toPos)
+              setReorderSnapshot(null)
+              onFocusItemChange?.(latestItemsRef.current[ra.toPos] ?? null, ra.toPos)
+              layoutCards(ra.toPos)
+            }
+          } else {
+            const u = Math.min(1, elapsed / Math.max(1, ra.inMs))
+            ra.progress = u
+            layoutCards(ra.toPos)
+            if (u >= 1) {
+              ra.active = false
+              ra.progress = 0
+              setRailMorphing(false)
+              layoutCards(ra.toPos)
             }
           }
         } else if (r.active) {
@@ -916,14 +1228,33 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
         }
       }
 
-      rafId = backgrounded ? 0 : requestAnimationFrame(tick)
+      const isMotionBusy =
+        fc.active ||
+        ra.active ||
+        r.active ||
+        m.dragging ||
+        Math.abs(m.velocity) > 0.0015 ||
+        Math.abs(m.target - m.pos) > 0.0005 ||
+        isActiveTilt
+
+      if (isMotionBusy) {
+        idleFrames = 0
+        rafId = backgrounded ? 0 : requestAnimationFrame(tick)
+      } else {
+        idleFrames += 1
+        // Sleep rAF completely after 8 settled frames (~0% idle CPU/GPU on Home gallery!)
+        rafId = !backgrounded && idleFrames < 8 ? requestAnimationFrame(tick) : 0
+      }
     }
 
     const startLoop = () => {
+      idleFrames = 0
       if (rafId || backgrounded) return
       lastTs = performance.now()
       rafId = requestAnimationFrame(tick)
     }
+
+    wakeLoopRef.current = startLoop
 
     const unsubVis = subscribeWindowVisibility((hidden) => {
       backgrounded = hidden
@@ -933,6 +1264,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
 
     startLoop()
     return () => {
+      wakeLoopRef.current = () => {}
       stopLoop()
       unsubVis()
     }
@@ -954,21 +1286,25 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
         cancelRoulette()
         motionRef.current.velocity = 0
         motionRef.current.target = clampPos(Math.round(motionRef.current.target) + 1, count)
+        wakeLoopRef.current()
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault()
         cancelRoulette()
         motionRef.current.velocity = 0
         motionRef.current.target = clampPos(Math.round(motionRef.current.target) - 1, count)
+        wakeLoopRef.current()
       } else if (e.key === 'Home') {
         e.preventDefault()
         cancelRoulette()
         motionRef.current.velocity = 0
         motionRef.current.target = 0
+        wakeLoopRef.current()
       } else if (e.key === 'End') {
         e.preventDefault()
         cancelRoulette()
         motionRef.current.velocity = 0
         motionRef.current.target = count - 1
+        wakeLoopRef.current()
       } else if (e.key === 'Enter') {
         const cur = items[activeIdxRef.current]
         if (!cur) return
@@ -1007,9 +1343,11 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
       if (wheelSnapTimerRef.current) window.clearTimeout(wheelSnapTimerRef.current)
       wheelSnapTimerRef.current = window.setTimeout(() => {
         m.target = clampPos(Math.round(m.target), itemsCountRef.current)
+        wakeLoopRef.current()
         wheelSnapTimerRef.current = null
       }, 145)
     }
+    wakeLoopRef.current()
   }
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1027,6 +1365,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     m.target = m.pos
     m.velocity = 0
     m.lastMoveTime = performance.now()
+    wakeLoopRef.current()
   }
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1070,6 +1409,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
     motionRef.current.velocity = 0
     motionRef.current.target = ratio * (count - 1)
+    wakeLoopRef.current()
   }, [])
 
   const handleRailPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1082,6 +1422,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     const onUp = () => {
       setScrubberDragging(false)
       motionRef.current.target = clampPos(Math.round(motionRef.current.target), itemsCountRef.current)
+      wakeLoopRef.current()
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
     }
@@ -1117,6 +1458,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
       t.targetTx = nx * (t.pressed ? 5.5 : 3.5)
       t.targetTy = ny * (t.pressed ? 5.5 : 3.5)
       t.targetSc = t.pressed ? 0.968 - dist * 0.012 : 0.992 - dist * 0.01
+      wakeLoopRef.current()
     },
     []
   )
@@ -1131,6 +1473,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     t.targetSc = 1
     t.targetTx = 0
     t.targetTy = 0
+    wakeLoopRef.current()
   }, [])
 
   const handleCardClick = (item: CoverFlowItem, idx: number, e: React.MouseEvent) => {
@@ -1140,6 +1483,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     if (idx !== activeIdxRef.current) {
       motionRef.current.velocity = 0
       motionRef.current.target = idx
+      wakeLoopRef.current()
       return
     }
     const rect =
@@ -1170,19 +1514,40 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
     const out: number[] = []
     if (collapseSnapshot) {
       const keepLast = Math.max(0, collapseSnapshot.keepCount - 1)
-      const keepStart = Math.max(0, keepLast - 4)
-      for (let i = keepStart; i <= keepLast && i < startIdx; i++) out.push(i)
+      const keepStart = Math.max(0, keepLast - WINDOW_RADIUS)
+      const originCenter = Math.round(foldCollapseRef.current.startPos)
+      const originStart = Math.max(0, originCenter - WINDOW_RADIUS)
+      const originEnd = Math.min(displayItems.length - 1, originCenter + WINDOW_RADIUS)
+      const seen = new Set<number>()
+      for (let i = keepStart; i <= keepLast; i++) {
+        seen.add(i)
+        out.push(i)
+      }
+      for (let i = originStart; i <= originEnd; i++) {
+        if (!seen.has(i)) {
+          seen.add(i)
+          out.push(i)
+        }
+      }
+      for (let i = startIdx; i <= endIdx; i++) {
+        if (!seen.has(i)) {
+          seen.add(i)
+          out.push(i)
+        }
+      }
+      return out
     }
     for (let i = startIdx; i <= endIdx; i++) out.push(i)
     return out
-  }, [startIdx, endIdx, collapseSnapshot])
+  }, [startIdx, endIdx, collapseSnapshot, displayItems.length])
 
   // Synchronously release foldCollapse ONLY AFTER React has unmounted extra cards from collapseSnapshot
   useLayoutEffect(() => {
     if (!collapseSnapshot && foldCollapseRef.current.finishing) {
       foldCollapseRef.current.active = false
       foldCollapseRef.current.finishing = false
-      foldCollapseRef.current.progress = 0
+      foldCollapseRef.current.inPlace = false
+      foldCollapseRef.current.tuckProgress = 0
       foldCollapseRef.current.rawProgress = 0
       layoutCards(motionRef.current.pos)
     }
@@ -1191,7 +1556,7 @@ const CoverFlowStage: React.FC<CoverFlowStageProps> = ({
   // Synchronously position newly mounted virtual cards BEFORE first paint so they never flash at center
   useLayoutEffect(() => {
     layoutCards(motionRef.current.pos)
-  }, [visibleIndices, layoutCards])
+  }, [visibleIndices, reorderSnapshot, layoutCards])
 
   const activeItem = displayItems[activeIdx] ?? items[Math.min(activeIdx, items.length - 1)] ?? null
   const isItemCurrentSource = (item: CoverFlowItem): boolean => {
@@ -1519,6 +1884,50 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
   const [shelfQuery, setShelfQuery] = useState('')
   const [albumRouletteSignal, setAlbumRouletteSignal] = useState(0)
   const [albumRouletteActive, setAlbumRouletteActive] = useState(false)
+  const [sortAlbumsByColor, setSortAlbumsByColor] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('vinyl_shelf_sort_by_color_v1') === '1'
+    } catch {
+      return false
+    }
+  })
+  const [chromaSortTick, setChromaSortTick] = useState(0)
+  const [chromaSorting, setChromaSorting] = useState(false)
+
+  const handleToggleColorSort = () => {
+    const next = !sortAlbumsByColor
+    const hasHidden = (space.shelf?.hiddenAlbums.length ?? 0) > 0
+    setSortAlbumsByColor(next)
+    try {
+      window.localStorage.setItem('vinyl_shelf_sort_by_color_v1', next ? '1' : '0')
+    } catch {
+      // ignore
+    }
+    if (next) {
+      // Rainbow color sort expands ALL albums by default so the entire library forms one continuous spectrum
+      if (hasHidden && !space.expandedHiddenAlbums) {
+        toggleExpandHiddenAlbums()
+      }
+      if (space.shelfTab !== 'albums') {
+        setShelfTab('albums')
+      }
+      showToast('已展开全部专辑并按封面色彩光谱排列')
+    } else {
+      // Restoring default order collapses cleanly back to the default 30 albums
+      if (hasHidden && space.expandedHiddenAlbums) {
+        toggleExpandHiddenAlbums()
+      }
+      showToast('已恢复默认顺序（30 张专辑）')
+    }
+  }
+
+  // If color sort was persisted ON across app restart or source switch, keep all albums expanded automatically
+  useEffect(() => {
+    const hasHidden = (space.shelf?.hiddenAlbums.length ?? 0) > 0
+    if (sortAlbumsByColor && hasHidden && !space.expandedHiddenAlbums) {
+      toggleExpandHiddenAlbums()
+    }
+  }, [sortAlbumsByColor, activeSource, space.shelf?.hiddenAlbums.length, space.expandedHiddenAlbums, toggleExpandHiddenAlbums])
   const [tabPalettes, setTabPalettes] = useState<Record<ShelfTab, PaletteTheme>>(() => ({
     albums: shelfReturnOrigin?.palette ?? (currentTrack ? playerPalette : DEFAULT_PALETTE),
     playlists: {
@@ -1575,12 +1984,68 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
     return 'shelf-tab-pane is-off-right'
   }
 
-  const displayedAlbums: Album[] = useMemo(() => {
+  const rawDisplayedAlbums: Album[] = useMemo(() => {
     const shelf = space.shelf
     if (!shelf) return []
     const allAlbums = [...shelf.visibleAlbums, ...shelf.hiddenAlbums]
-    return space.expandedHiddenAlbums ? allAlbums : allAlbums.slice(0, shelf.maxDefaultCount)
-  }, [space.shelf, space.expandedHiddenAlbums])
+    return sortAlbumsByColor || space.expandedHiddenAlbums
+      ? allAlbums
+      : allAlbums.slice(0, shelf.maxDefaultCount)
+  }, [space.shelf, space.expandedHiddenAlbums, sortAlbumsByColor])
+
+  // When Rainbow Color Sort is enabled, extract any uncached album cover chromas in small non-blocking batches
+  useEffect(() => {
+    if (!sortAlbumsByColor || rawDisplayedAlbums.length === 0) {
+      setChromaSorting(false)
+      return
+    }
+    const missing = rawDisplayedAlbums.filter(
+      (a) => Boolean(a.coverUrl) && !getCachedAlbumChroma(a.coverUrl)
+    )
+    if (missing.length === 0) {
+      setChromaSorting(false)
+      return
+    }
+    let cancelled = false
+    setChromaSorting(true)
+    const run = async () => {
+      const batchSize = 6
+      for (let i = 0; i < missing.length; i += batchSize) {
+        if (cancelled) return
+        const chunk = missing.slice(i, i + batchSize)
+        await Promise.all(chunk.map((a) => extractAlbumChroma(a.coverUrl).catch(() => null)))
+        if (!cancelled) {
+          setChromaSortTick((n) => n + 1)
+        }
+      }
+      if (!cancelled) setChromaSorting(false)
+    }
+    void run()
+    return () => {
+      cancelled = true
+    }
+  }, [sortAlbumsByColor, rawDisplayedAlbums])
+
+  const displayedAlbums: Album[] = useMemo(() => {
+    if (!sortAlbumsByColor) return rawDisplayedAlbums
+    // Rainbow spectrum order: chromatic hues 0°..360° (red -> orange -> yellow -> green -> cyan -> blue -> violet -> rose),
+    // followed by monochrome covers sorted bright-to-dark, then any covers without artwork.
+    return [...rawDisplayedAlbums].sort((a, b) => {
+      const ca = getCachedAlbumChroma(a.coverUrl)
+      const cb = getCachedAlbumChroma(b.coverUrl)
+      if (!ca && !cb) return 0
+      if (!ca) return 1
+      if (!cb) return -1
+      if (ca.isMono !== cb.isMono) return ca.isMono ? 1 : -1
+      if (ca.isMono && cb.isMono) return cb.light - ca.light
+      const bucketA = Math.floor(ca.hue / 10)
+      const bucketB = Math.floor(cb.hue / 10)
+      if (bucketA !== bucketB) return bucketA - bucketB
+      if (Math.abs(ca.hue - cb.hue) > 1.5) return ca.hue - cb.hue
+      return cb.light - ca.light
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rawDisplayedAlbums, sortAlbumsByColor, chromaSortTick])
 
   const albumFlowItems: CoverFlowItem[] = useMemo(
     () =>
@@ -1732,8 +2197,12 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
 
   const hiddenCount = space.shelf?.hiddenAlbums.length ?? 0
 
+  const isScrollTab = space.shelfTab === 'colorwheel' || space.shelfTab === 'explore'
+
   return (
-    <section className="shelf-scene cf-gallery-scene">
+    <section
+      className={`shelf-scene cf-gallery-scene ${isScrollTab ? 'is-scroll-tab' : ''}`}
+    >
       {/* Vivid Chromatic Gallery Ambient Aura — independent & preserved per tab, seamless top-to-bottom */}
       <div
         className={`cf-ambient-aura ${
@@ -1877,6 +2346,24 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
           </form>
 
           <button
+            type="button"
+            className={`cf-ghost-icon-btn ${sortAlbumsByColor ? 'is-color-sort-active' : ''}`}
+            onClick={handleToggleColorSort}
+            aria-pressed={sortAlbumsByColor}
+            title={
+              sortAlbumsByColor
+                ? '当前按封面色彩光谱排列专辑（点击恢复默认顺序）'
+                : '按封面色彩光谱排列专辑'
+            }
+          >
+            {chromaSorting ? (
+              <Loader2 size={14.5} className="dock-mini-cover spinning" />
+            ) : (
+              <Palette size={14.5} />
+            )}
+          </button>
+
+          <button
             className="cf-ghost-icon-btn"
             onClick={() => void refreshSource(activeSource)}
             title="刷新当前音源唱片"
@@ -1977,6 +2464,7 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
                 <CoverFlowStage
                   isActive={isVisible && space.shelfTab === 'albums'}
                   sourceKey={`${activeSource}:albums`}
+                  sortKey={sortAlbumsByColor ? 'color' : 'default'}
                   items={albumFlowItems}
                   initialIndex={space.scrollLeft}
                   focusId={shelfFocusTargetId ?? undefined}

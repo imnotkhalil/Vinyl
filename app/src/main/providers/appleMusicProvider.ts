@@ -247,6 +247,7 @@ export class AppleMusicProvider implements OnlineMusicProvider {
   private storefrontResolved = false
   private libraryTrackIds = new Set<string>()
   private librarySongIdByCatalogId = new Map<string, string>()
+  private recentlyAddedLibraryTracks: Track[] = []
   private favoriteTrackIds = new Set<string>()
   private favoritesPlaylistId = ''
   private exploreCandidatePool: Track[] = []
@@ -365,9 +366,13 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     if (userToken) headers['Music-User-Token'] = userToken
     if (bodyStr !== undefined) headers['Content-Type'] = 'application/json'
 
-    const search = new URLSearchParams(
-      Object.entries(query).map(([k, v]): [string, string] => [k, String(v)])
-    ).toString()
+    const search = Object.entries(query)
+      .map(([k, v]) => {
+        // Keep Apple Music bracket keys like ids[songs] / ids[library-songs] literal
+        const encodedKey = encodeURIComponent(k).replace(/%5B/gi, '[').replace(/%5D/gi, ']')
+        return `${encodedKey}=${encodeURIComponent(String(v))}`
+      })
+      .join('&')
     const baseUrl = path.startsWith('http')
       ? rawPath
       : `https://amp-api.music.apple.com/${rawPath}`
@@ -542,8 +547,13 @@ export class AppleMusicProvider implements OnlineMusicProvider {
 
     // Dedicated "资料库" entry at the top of Playlists view containing all songs in the user's Apple Music Library
     const firstLibSong = Array.isArray(libPreviewJson?.data) ? libPreviewJson.data[0] : null
-    const libTotal = Number(libPreviewJson?.meta?.total ?? (firstLibSong ? 1 : 0))
+    const recentHead = this.recentlyAddedLibraryTracks[0] ?? null
+    const libTotal = Math.max(
+      Number(libPreviewJson?.meta?.total ?? (firstLibSong ? 1 : 0)),
+      this.recentlyAddedLibraryTracks.length
+    )
     const firstLibCover =
+      recentHead?.coverUrl ??
       formatAppleArtwork(firstLibSong?.attributes?.artwork?.url, 600) ??
       formatAppleArtwork(
         firstLibSong?.relationships?.catalog?.data?.[0]?.attributes?.artwork?.url,
@@ -589,32 +599,90 @@ export class AppleMusicProvider implements OnlineMusicProvider {
 
     if (playlistId === 'am-library-songs') {
       const PAGE_SIZE = 100
-      const MAX_PAGES = 10
+      const MAX_PAGES = 15
       const allTracks: Track[] = []
-      for (let page = 0; page < MAX_PAGES; page++) {
-        const json = await this.ampGet(
-          `/v1/me/library/songs?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}&include=catalog`,
-          true
-        )
-        const data = Array.isArray(json?.data) ? json.data : []
-        if (data.length === 0) break
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        for (const raw of data as any[]) {
-          const t = mapAppleTrack(raw)
-          t.liked = true
-          this.libraryTrackIds.add(t.id)
-          if (t.extra?.catalogId) {
-            this.libraryTrackIds.add(t.extra.catalogId)
-            if (t.id.startsWith('i.')) {
-              this.librarySongIdByCatalogId.set(t.extra.catalogId, t.id)
-            }
+      const seenKeys = new Set<string>()
+      const dateByKey = new Map<string, number>()
+
+      const fetchLibraryPages = async (withDateSort: boolean): Promise<boolean> => {
+        for (let page = 0; page < MAX_PAGES; page++) {
+          const sortSuffix = withDateSort ? '&sort=-dateAdded' : ''
+          const json = await this.ampGet(
+            `/v1/me/library/songs?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}&include=catalog${sortSuffix}`,
+            true
+          )
+          const data = Array.isArray(json?.data) ? json.data : []
+          if (data.length === 0) {
+            return page > 0
           }
-          this.decorateTrackFlags(t)
-          t.playCount = localCounts.get(t.id) ?? 0
-          allTracks.push(t)
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          for (const raw of data as any[]) {
+            const t = mapAppleTrack(raw)
+            t.liked = true
+            this.libraryTrackIds.add(t.id)
+            if (t.extra?.catalogId) {
+              this.libraryTrackIds.add(t.extra.catalogId)
+              if (t.id.startsWith('i.')) {
+                this.librarySongIdByCatalogId.set(t.extra.catalogId, t.id)
+              }
+            }
+            this.decorateTrackFlags(t)
+            t.playCount = localCounts.get(t.id) ?? 0
+            const key = t.extra?.catalogId || t.id
+            if (seenKeys.has(key)) continue
+            seenKeys.add(key)
+            const addedStr = raw?.attributes?.dateAdded || raw?.attributes?.lastModifiedDate || ''
+            const addedTs = addedStr ? Date.parse(String(addedStr)) : 0
+            if (Number.isFinite(addedTs) && addedTs > 0) dateByKey.set(key, addedTs)
+            allTracks.push(t)
+          }
+          if (data.length < PAGE_SIZE || !json?.next) break
         }
-        if (data.length < PAGE_SIZE || !json?.next) break
+        return allTracks.length > 0
       }
+
+      // Prefer newest-added first (`sort=-dateAdded`), falling back to default library order if rejected
+      const okSorted = await fetchLibraryPages(true)
+      if (!okSorted) {
+        await fetchLibraryPages(false)
+      }
+
+      if (dateByKey.size >= Math.max(2, Math.floor(allTracks.length * 0.5))) {
+        allTracks.sort((a, b) => {
+          const ka = a.extra?.catalogId || a.id
+          const kb = b.extra?.catalogId || b.id
+          return (dateByKey.get(kb) ?? 0) - (dateByKey.get(ka) ?? 0)
+        })
+      }
+
+      // Guarantee songs newly added during this session always appear right at the top of 「资料库」,
+      // even before Apple Music's 202 async cloud indexer finishes committing them!
+      if (this.recentlyAddedLibraryTracks.length > 0) {
+        const remoteByKey = new Map<string, Track>()
+        for (const t of allTracks) {
+          remoteByKey.set(t.id, t)
+          if (t.extra?.catalogId) remoteByKey.set(t.extra.catalogId, t)
+        }
+        const pinnedTop: Track[] = []
+        const pinnedIds = new Set<string>()
+        for (const added of this.recentlyAddedLibraryTracks) {
+          const cid = added.extra?.catalogId || (!added.id.startsWith('i.') ? added.id : '')
+          const matchedRemote = (cid && remoteByKey.get(cid)) || remoteByKey.get(added.id)
+          const item = matchedRemote
+            ? this.decorateTrackFlags({ ...matchedRemote, liked: true })
+            : this.decorateTrackFlags({ ...added, liked: true })
+          const dedupId = item.extra?.catalogId || item.id
+          if (pinnedIds.has(dedupId)) continue
+          pinnedIds.add(dedupId)
+          pinnedTop.push(item)
+        }
+        const remaining = allTracks.filter((t) => {
+          const dedupId = t.extra?.catalogId || t.id
+          return !pinnedIds.has(dedupId)
+        })
+        return [...pinnedTop, ...remaining]
+      }
+
       return allTracks
     }
 
@@ -704,10 +772,59 @@ export class AppleMusicProvider implements OnlineMusicProvider {
 
     const songData = Array.isArray(songsJson?.data) ? songsJson.data : []
     const localCounts = this.ctx.db.getPlayCountMap('apple')
+
+    // Build lookup indices from collectedAlbums so library songs (which lack album relationship IDs
+    // and fall back to synthetic `am-al-<albumName>` IDs) map directly onto the real collected album
+    // instead of spawning duplicate album cards on the shelf & Color Wheel.
+    const normText = (v: string | undefined): string =>
+      (v ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+    const normCover = (url: string | undefined): string =>
+      (url ?? '')
+        .trim()
+        .split('?')[0]
+        .replace(/\/\d+x\d+[^/]*\.(jpg|jpeg|png|webp)$/i, '/artwork')
+        .toLowerCase()
+
+    const byAlbumId = new Map<string, Album>()
+    const byTitleArtist = new Map<string, Album>()
+    const byTitleCover = new Map<string, Album>()
+    const byTitleList = new Map<string, Album[]>()
+
+    for (const alb of collectedAlbums) {
+      byAlbumId.set(alb.id, alb)
+      const nt = normText(alb.title)
+      const na = normText(alb.artist)
+      const nc = normCover(alb.coverUrl)
+      if (nt && na && !byTitleArtist.has(`${nt}::${na}`)) {
+        byTitleArtist.set(`${nt}::${na}`, alb)
+      }
+      if (nt && nc && !byTitleCover.has(`${nt}::${nc}`)) {
+        byTitleCover.set(`${nt}::${nc}`, alb)
+      }
+      if (nt) {
+        const list = byTitleList.get(nt)
+        if (!list) byTitleList.set(nt, [alb])
+        else list.push(alb)
+      }
+    }
+
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const libraryTracks: Track[] = songData.map((raw: any) => {
       const t = mapAppleTrack(raw)
       t.playCount = localCounts.get(t.id) ?? 0
+      if (!byAlbumId.has(t.albumId)) {
+        const nt = normText(t.albumTitle)
+        const na = normText(t.artist)
+        const nc = normCover(t.coverUrl)
+        const matched =
+          (nt && na ? byTitleArtist.get(`${nt}::${na}`) : undefined) ??
+          (nt && nc ? byTitleCover.get(`${nt}::${nc}`) : undefined) ??
+          (nt && byTitleList.get(nt)?.length === 1 ? byTitleList.get(nt)![0] : undefined)
+        if (matched) {
+          t.albumId = matched.id
+          t.albumTitle = matched.title
+        }
+      }
       return t
     })
 
@@ -1472,10 +1589,10 @@ export class AppleMusicProvider implements OnlineMusicProvider {
       source: 'apple',
       dateLabel,
       tasteProfile: analyzeTasteProfile(tasteBase, localCounts),
-      daily30,
-      guessYouLike,
-      top30Days,
-      similarTracks,
+      daily30: daily30.map((t) => this.decorateTrackFlags(t)),
+      guessYouLike: guessYouLike.map((t) => this.decorateTrackFlags(t)),
+      top30Days: top30Days.map((t) => this.decorateTrackFlags(t)),
+      similarTracks: similarTracks.map((t) => this.decorateTrackFlags(t)),
       similarPlaylists: recommendedPlaylists.slice(0, 12),
       generatedAt: Date.now()
     }
@@ -1564,25 +1681,68 @@ export class AppleMusicProvider implements OnlineMusicProvider {
         this.libraryTrackIds.add(id)
         return { ok: true, liked: true, synced: true, message: '该曲目已在 Apple Music 资料库中' }
       }
-      const res = await this.ampRequest('v1/me/library', {
-        method: 'POST',
-        query: { 'ids[songs]': id },
-        requireUser: true
-      })
-      if (!res.ok) {
+      let ok = false
+      let status = 0
+      let returnedLibId = ''
+      if (this.isCompanionLoggedIn() && this.companion) {
+        const devToken = (await getAppleMusicToken(this.ctx.cache).catch(() => null)) ?? undefined
+        const addRes = await this.companion.addToLibrary(id, devToken)
+        ok = addRes.ok
+        status = addRes.status
+        returnedLibId = addRes.librarySongId ?? ''
+      } else {
+        const res = await this.ampRequest('v1/me/library', {
+          method: 'POST',
+          query: { 'ids[songs]': id, representation: 'resources' },
+          body: undefined,
+          requireUser: true
+        })
+        ok = res.ok
+        status = res.status
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const first = (res.data as any)?.data?.[0]
+        if (first && typeof first.id === 'string' && first.id.startsWith('i.')) {
+          returnedLibId = first.id
+        }
+      }
+      if (!ok) {
         return {
           ok: false,
           liked: false,
           synced: false,
           message:
-            res.status === 401
+            status === 401
               ? 'Apple Music 登录已过期，请重新登录'
-              : `同步进 Apple Music 资料库失败（HTTP ${res.status || '网络异常'}）`
+              : `同步进 Apple Music 资料库失败（HTTP ${status || '网络异常'}）`
         }
       }
       this.libraryTrackIds.add(id)
       this.libraryTrackIds.add(track.id)
+      if (returnedLibId) {
+        this.libraryTrackIds.add(returnedLibId)
+        this.librarySongIdByCatalogId.set(id, returnedLibId)
+      }
+      const nextAddedEntry: Track = {
+        ...track,
+        liked: true,
+        extra: {
+          ...(track.extra ?? {}),
+          catalogId: id,
+          ...(returnedLibId ? { librarySongId: returnedLibId } : {})
+        }
+      }
+      this.recentlyAddedLibraryTracks = [
+        nextAddedEntry,
+        ...this.recentlyAddedLibraryTracks.filter(
+          (t) => t.id !== track.id && t.extra?.catalogId !== id
+        )
+      ].slice(0, 60)
       this.ctx.emitLibraryChanged('apple')
+      // Apple Music's POST /v1/me/library returns 202 Accepted asynchronously; trigger a follow-up sync
+      // once the cloud job commits so 「资料库」 and the Home shelf display the new track automatically.
+      setTimeout(() => {
+        this.ctx.emitLibraryChanged('apple')
+      }, 2200)
       return { ok: true, liked: true, synced: true, message: '已同步添加进 Apple Music 资料库' }
     }
 
@@ -1613,6 +1773,9 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     this.libraryTrackIds.delete(id)
     this.libraryTrackIds.delete(libId)
     this.librarySongIdByCatalogId.delete(id)
+    this.recentlyAddedLibraryTracks = this.recentlyAddedLibraryTracks.filter(
+      (t) => t.id !== track.id && t.id !== libId && t.extra?.catalogId !== id
+    )
     this.ctx.emitLibraryChanged('apple')
     return { ok: true, liked: false, synced: true, message: '已从 Apple Music 资料库移出' }
   }

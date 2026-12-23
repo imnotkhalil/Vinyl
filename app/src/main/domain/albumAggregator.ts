@@ -14,12 +14,43 @@ export interface AlbumAggregationInput {
   maxDefaultCount?: number
 }
 
+function normalizeAlbumText(value: string | undefined): string {
+  return (value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+}
+
+function normalizeCoverFingerprint(url: string | undefined): string {
+  const raw = (url ?? '').trim()
+  if (!raw) return ''
+  // Normalize Apple/CDN artwork size suffixes (e.g. /800x800bb.jpg vs /600x600cc.jpg)
+  return raw
+    .split('?')[0]
+    .replace(/\/\d+x\d+[^/]*\.(jpg|jpeg|png|webp)$/i, '/artwork')
+    .toLowerCase()
+}
+
 function normalizeAlbumKey(albumId: string | undefined, title: string, artist: string): string {
   const cleanId = (albumId ?? '').trim()
   if (cleanId && cleanId !== '0' && cleanId !== 'unknown') {
     return `id:${cleanId}`
   }
-  return `meta:${title.trim().toLowerCase()}::${artist.trim().toLowerCase()}`
+  return `meta:${normalizeAlbumText(title)}::${normalizeAlbumText(artist)}`
+}
+
+function isCompilationArtist(artist: string | undefined): boolean {
+  const norm = normalizeAlbumText(artist)
+  return (
+    !norm ||
+    norm === '群星' ||
+    norm === 'various artists' ||
+    norm === 'various' ||
+    norm === 'v.a.' ||
+    norm === 'va' ||
+    norm === '未知艺术家' ||
+    norm === 'unknown artist'
+  )
 }
 
 interface MutableAlbumBucket {
@@ -39,7 +70,37 @@ interface MutableAlbumBucket {
 export function buildRankedAlbumShelf(input: AlbumAggregationInput): AlbumShelfResult {
   const maxDefaultCount = input.maxDefaultCount ?? MAX_DEFAULT_SHELF_ALBUMS
   const buckets = new Map<string, MutableAlbumBucket>()
+  const bucketsByTitleArtist = new Map<string, MutableAlbumBucket>()
+  const bucketsByTitleCover = new Map<string, MutableAlbumBucket>()
+  const bucketsByTitleOnly = new Map<string, MutableAlbumBucket[]>()
   let nextOrder = 0
+
+  const registerBucketIndices = (bucket: MutableAlbumBucket): void => {
+    const normTitle = normalizeAlbumText(bucket.album.title)
+    const normArtist = normalizeAlbumText(bucket.album.artist)
+    const coverFp = normalizeCoverFingerprint(bucket.album.coverUrl)
+
+    if (normTitle && normArtist) {
+      const taKey = `${normTitle}::${normArtist}`
+      if (!bucketsByTitleArtist.has(taKey)) {
+        bucketsByTitleArtist.set(taKey, bucket)
+      }
+    }
+    if (normTitle && coverFp) {
+      const tcKey = `${normTitle}::${coverFp}`
+      if (!bucketsByTitleCover.has(tcKey)) {
+        bucketsByTitleCover.set(tcKey, bucket)
+      }
+    }
+    if (normTitle) {
+      const list = bucketsByTitleOnly.get(normTitle)
+      if (!list) {
+        bucketsByTitleOnly.set(normTitle, [bucket])
+      } else if (!list.includes(bucket)) {
+        list.push(bucket)
+      }
+    }
+  }
 
   const getOrCreateBucket = (seed: {
     id: string
@@ -53,8 +114,41 @@ export function buildRankedAlbumShelf(input: AlbumAggregationInput): AlbumShelfR
     extra?: Record<string, string>
   }): MutableAlbumBucket => {
     const key = normalizeAlbumKey(seed.id, seed.title, seed.artist)
-    const existing = buckets.get(key)
+    const normTitle = normalizeAlbumText(seed.title)
+    const normArtist = normalizeAlbumText(seed.artist)
+    const coverFp = normalizeCoverFingerprint(seed.coverUrl)
+
+    let existing = buckets.get(key)
+    // Secondary dedupe: merge synthetic/mismatched album IDs (e.g. Apple library vs catalog vs am-al-*)
+    if (!existing && normTitle && normArtist) {
+      existing = bucketsByTitleArtist.get(`${normTitle}::${normArtist}`)
+    }
+    if (!existing && normTitle && coverFp) {
+      existing = bucketsByTitleCover.get(`${normTitle}::${coverFp}`)
+    }
+    if (!existing && normTitle) {
+      const candidates = bucketsByTitleOnly.get(normTitle)
+      if (candidates && candidates.length === 1) {
+        const only = candidates[0]
+        const onlyCoverFp = normalizeCoverFingerprint(only.album.coverUrl)
+        const sameCover = Boolean(coverFp && onlyCoverFp && coverFp === onlyCoverFp)
+        const compilationMatch =
+          isCompilationArtist(only.album.artist) || isCompilationArtist(seed.artist)
+        const syntheticId = seed.id.startsWith('am-al-') || only.album.id.startsWith('am-al-')
+        if (sameCover || (compilationMatch && syntheticId)) {
+          existing = only
+        }
+      }
+    }
+
     if (existing) {
+      if (
+        existing.album.id.startsWith('am-al-') &&
+        seed.id &&
+        !seed.id.startsWith('am-al-')
+      ) {
+        existing.album.id = seed.id
+      }
       if (!existing.album.coverUrl && seed.coverUrl) existing.album.coverUrl = seed.coverUrl
       if (!existing.album.year && seed.year) existing.album.year = seed.year
       if (!existing.album.genre && seed.genre) existing.album.genre = seed.genre
@@ -65,6 +159,8 @@ export function buildRankedAlbumShelf(input: AlbumAggregationInput): AlbumShelfR
       if (seed.extra) {
         existing.album.extra = { ...(existing.album.extra ?? {}), ...seed.extra }
       }
+      buckets.set(key, existing)
+      registerBucketIndices(existing)
       return existing
     }
 
@@ -89,6 +185,7 @@ export function buildRankedAlbumShelf(input: AlbumAggregationInput): AlbumShelfR
       }
     }
     buckets.set(key, bucket)
+    registerBucketIndices(bucket)
     return bucket
   }
 
@@ -125,7 +222,8 @@ export function buildRankedAlbumShelf(input: AlbumAggregationInput): AlbumShelfR
   }
 
   const rankedBuckets: MutableAlbumBucket[] = []
-  for (const bucket of buckets.values()) {
+  const uniqueBuckets = new Set<MutableAlbumBucket>(buckets.values())
+  for (const bucket of uniqueBuckets) {
     const tracks = Array.from(bucket.trackMap.values()).sort((a, b) => {
       const noDiff = (a.trackNo ?? 9999) - (b.trackNo ?? 9999)
       if (noDiff !== 0) return noDiff

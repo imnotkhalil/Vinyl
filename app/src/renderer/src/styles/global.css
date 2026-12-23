@@ -1197,20 +1197,23 @@ button {
   z-index: 12;
   opacity: 1;
   transition:
-    opacity 0.28s ease 0.06s,
-    transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
-    filter 0.3s ease 0.04s;
+    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.28s ease;
 }
 
 .view-layer-overlay.is-search.is-under-overlay {
-  opacity: 0;
-  transform: scale(0.962);
-  filter: blur(10px) brightness(0.45);
+  /* Keep opacity 1 behind opaque upper overlays (Player/Detail/Artist) so returning to Search NEVER flashes the Home shelf through! */
+  opacity: 1;
+  transform: scale(0.974);
+  filter: brightness(0.62);
   pointer-events: none;
   transition:
-    opacity 0.2s ease,
     transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
-    filter 0.24s ease;
+    filter 0.26s ease;
+}
+
+.view-layer-overlay.is-search.is-returning-from-upper .vsearch-scene {
+  animation: none !important;
 }
 
 .view-layer-overlay.is-exiting-to-search {
@@ -2288,7 +2291,7 @@ button {
   position: absolute;
   top: 14px;
   left: 34px;
-  z-index: 12;
+  z-index: 16;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -2347,6 +2350,59 @@ button {
   align-items: flex-start;
   padding: calc(var(--titlebar-height) + 14px) 34px 6px 34px;
   z-index: 6;
+}
+
+/* Color Wheel & Explore scroll tabs: clean transparent floating top chrome with zero top blur */
+.shelf-scene.is-scroll-tab .shelf-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 14;
+  padding-bottom: 16px;
+  pointer-events: none;
+}
+
+.shelf-scene.is-scroll-tab .shelf-header .shelf-header-side,
+.shelf-scene.is-scroll-tab .shelf-header .shelf-center-stack {
+  pointer-events: auto;
+}
+
+.shelf-scene.is-scroll-tab .cw-scroll-stage {
+  padding-top: calc(var(--titlebar-height) + 74px);
+}
+
+.shelf-scene.is-scroll-tab .explore-scroll-stage {
+  padding-top: calc(var(--titlebar-height) + 76px);
+}
+
+.cf-ghost-icon-btn.is-color-sort-active {
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.42);
+  background:
+    linear-gradient(
+      135deg,
+      rgba(255, 118, 136, 0.32) 0%,
+      rgba(250, 204, 88, 0.28) 34%,
+      rgba(74, 222, 168, 0.28) 66%,
+      rgba(125, 145, 255, 0.34) 100%
+    );
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14) inset,
+    0 4px 16px rgba(124, 92, 255, 0.26);
+}
+
+:root[data-theme='light'] .cf-ghost-icon-btn.is-color-sort-active {
+  color: #182030;
+  border-color: rgba(24, 32, 48, 0.26);
+  background:
+    linear-gradient(
+      135deg,
+      rgba(255, 118, 136, 0.26) 0%,
+      rgba(250, 204, 88, 0.24) 34%,
+      rgba(74, 222, 168, 0.24) 66%,
+      rgba(125, 145, 255, 0.28) 100%
+    );
 }
 
 .shelf-center-stack {
@@ -4850,6 +4906,20 @@ button {
   bottom: 140px;
 }
 
+.stage-lyrics-band.is-split-hidden {
+  opacity: 0;
+  transform: translate3d(12%, -42px, 0) scale(0.92);
+  pointer-events: none;
+  transition:
+    opacity 280ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    bottom 0.36s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.stage-lyrics-band.is-split-hidden .stage-lyrics-ribbon {
+  pointer-events: none;
+}
+
 .stage-lyrics-ribbon {
   position: relative;
   flex-shrink: 0;
@@ -5189,14 +5259,259 @@ button {
   );
 }
 
-.turntable-disc-wrap {
+.turntable-right-slot {
   position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: calc(var(--player-sleeve-size) * 0.96);
   height: calc(var(--player-sleeve-size) * 0.96);
   margin-left: calc(var(--player-sleeve-size) * -0.105);
   flex-shrink: 0;
   z-index: 10;
+  transition:
+    width 640ms cubic-bezier(0.22, 1, 0.36, 1),
+    margin-left 640ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.turntable-right-slot.is-split-lyrics {
+  width: clamp(360px, 40vw, 540px);
+  margin-left: clamp(32px, 4.5vw, 74px);
+}
+
+.turntable-disc-wrap {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: calc(var(--player-sleeve-size) * 0.96);
+  height: calc(var(--player-sleeve-size) * 0.96);
+  flex-shrink: 0;
+  z-index: 10;
   animation: discSlideOut 1.05s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+
+.turntable-disc-retract-layer {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform: translate3d(0, 0, 0) scale(1);
+  opacity: 1;
+  transition:
+    transform 640ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.turntable-disc-retract-layer.is-retracted {
+  /* Physically tucks vinyl disc leftward straight behind the opaque album sleeve (z-index: 14) */
+  transform: translate3d(-108%, 0, 0) scale(0.9);
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---- Split-Screen Editorial Blurred Scrolling Lyrics Stage ---- */
+.split-lyrics-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: min(68vh, 620px);
+  transform: translate3d(calc(var(--split-offset-x, 0px) - 24px), calc(-50% + 26px), 0) scale(0.96);
+  opacity: 0;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  z-index: 16;
+  transition:
+    transform 480ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 420ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform, opacity;
+}
+
+.split-lyrics-panel.is-active {
+  transform: translate3d(var(--split-offset-x, 0px), -50%, 0) scale(1);
+  opacity: 1;
+  pointer-events: auto;
+  transition-delay: 80ms;
+}
+
+.split-lyrics-panel.is-dragging-x {
+  transition: none !important;
+  cursor: ew-resize;
+}
+
+.split-lyrics-header {
+  flex-shrink: 0;
+  text-align: center;
+  padding: 0 20px 18px;
+  width: 100%;
+  max-width: 100%;
+  cursor: grab;
+  user-select: none;
+}
+
+.split-lyrics-header:active {
+  cursor: grabbing;
+}
+
+.split-lyrics-empty {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.44);
+  letter-spacing: 0.04em;
+}
+
+.split-lyrics-title {
+  font-size: clamp(19px, 2.3vh, 25px);
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: rgba(255, 255, 255, 0.96);
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.28);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.split-lyrics-artist {
+  margin-top: 4px;
+  font-size: clamp(13px, 1.45vh, 15px);
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.62);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.split-lyrics-viewport {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  overflow: hidden;
+  cursor: grab;
+  user-select: none;
+  -webkit-mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 1) 7%,
+    rgba(0, 0, 0, 1) 82%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    180deg,
+    transparent 0%,
+    rgba(0, 0, 0, 1) 7%,
+    rgba(0, 0, 0, 1) 82%,
+    transparent 100%
+  );
+}
+
+.split-lyrics-viewport:active {
+  cursor: grabbing;
+}
+
+.split-lyrics-reel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(14px, 2vh, 22px);
+  padding: 12px 20px;
+  will-change: transform;
+}
+
+.split-lyrics-reel.is-animated {
+  transition: transform 680ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.split-lyrics-reel.is-manual {
+  transition: transform 95ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.split-lyric-line {
+  width: 100%;
+  max-width: 92%;
+  padding: 6px 14px;
+  border: none;
+  border-radius: 14px;
+  background: transparent;
+  text-align: center;
+  transform-origin: center center;
+  cursor: pointer;
+  color: rgba(255, 255, 255, 0.92);
+  transform: translate3d(0, 0, 0) scale(0.95);
+  opacity: 0.32;
+  transition:
+    transform 620ms cubic-bezier(0.22, 1.08, 0.36, 1) var(--split-drag-delay, 0ms),
+    opacity 460ms ease var(--split-drag-delay, 0ms),
+    filter 380ms ease,
+    background 200ms ease;
+}
+
+.split-lyric-line.has-blur {
+  filter: blur(var(--split-blur, 0px));
+}
+
+.split-lyric-line.is-offscreen {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.split-lyric-line:hover {
+  background: rgba(255, 255, 255, 0.08);
+  filter: blur(0px) !important;
+  opacity: 0.96 !important;
+}
+
+.split-lyric-line.is-active {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1.05);
+}
+
+.split-lyric-line.is-browse-focus {
+  opacity: 0.92;
+  transform: translate3d(0, 0, 0) scale(1.01);
+}
+
+.split-lyric-line.is-near {
+  opacity: 0.58;
+  transform: translate3d(0, 0, 0) scale(0.97);
+}
+
+.split-lyric-line.is-mid {
+  opacity: 0.38;
+  transform: translate3d(0, 0, 0) scale(0.94);
+}
+
+.split-lyric-line.is-far {
+  opacity: 0.2;
+  transform: translate3d(0, 0, 0) scale(0.92);
+}
+
+.split-lyric-main {
+  font-size: calc(clamp(16px, 2.05vh, 22px) * var(--split-font-scale, 1));
+  font-weight: var(--lyric-font-weight, 600);
+  line-height: 1.45;
+  letter-spacing: -0.008em;
+  word-break: break-word;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.24);
+}
+
+.split-lyric-line.is-active .split-lyric-main {
+  font-weight: 700;
+  text-shadow: 0 3px 18px rgba(0, 0, 0, 0.34);
+}
+
+.split-lyric-trans {
+  margin-top: 4px;
+  font-size: calc(clamp(12.5px, 1.4vh, 15px) * var(--split-font-scale, 1));
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.72);
+  line-height: 1.38;
 }
 
 @keyframes discSlideOut {
@@ -9048,7 +9363,17 @@ button {
   border-radius: 12px;
   cursor: pointer;
   border: 1px solid transparent;
+  contain: layout style;
   transition: background 0.18s ease, border-color 0.18s ease;
+}
+
+.explore-star-btn.is-favorited {
+  color: #fa2d48;
+  opacity: 1;
+}
+
+.explore-star-btn:hover {
+  color: #fa2d48;
 }
 
 .explore-track-row:hover {
@@ -10789,6 +11114,7 @@ button {
   border-radius: 18px;
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(255, 255, 255, 0.08);
+  contain: layout style;
   transition: transform 0.2s ease, background 0.2s ease, border-color 0.2s ease;
 }
 

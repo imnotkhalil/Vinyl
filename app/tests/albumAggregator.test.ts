@@ -83,4 +83,66 @@ describe('buildRankedAlbumShelf', () => {
     // 31st highest (album-12: 36) should be first in hiddenAlbums
     expect(result.hiddenAlbums[0].id).toBe('album-12')
   })
+
+  it('deduplicates Apple Music collected albums against synthetic track-derived album IDs and compilations', () => {
+    const collectedAlbums: Album[] = [
+      {
+        id: '1440857781',
+        source: 'apple',
+        title: '陶喆同名专辑',
+        artist: '陶喆',
+        coverUrl: 'https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/aa/bb/cc/800x800bb.jpg',
+        trackCount: 15,
+        totalPlayCount: 0,
+        collectedTrackCount: 0,
+        isExplicitlyCollected: true
+      },
+      {
+        id: '1440999001',
+        source: 'apple',
+        title: 'The Very Best of Jazz',
+        artist: '群星',
+        coverUrl: 'https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/dd/ee/ff/800x800bb.jpg',
+        trackCount: 50,
+        totalPlayCount: 0,
+        collectedTrackCount: 0,
+        isExplicitlyCollected: true
+      }
+    ]
+
+    const likedTracks: Track[] = [
+      {
+        id: 'i.song1',
+        source: 'apple',
+        title: '流沙',
+        artist: '陶喆',
+        albumId: 'am-al-陶喆同名专辑',
+        albumTitle: '陶喆同名专辑',
+        coverUrl: 'https://is1-ssl.mzstatic.com/image/thumb/Music124/v4/aa/bb/cc/600x600bb.jpg',
+        duration: 240
+      },
+      {
+        id: 'i.song2',
+        source: 'apple',
+        title: 'Cheek to Cheek',
+        artist: 'LOUIS ARMSTRONG & Ella Fitzgerald',
+        albumId: 'am-al-The Very Best of Jazz',
+        albumTitle: 'The Very Best of Jazz',
+        coverUrl: 'https://is1-ssl.mzstatic.com/image/thumb/Music125/v4/dd/ee/ff/600x600bb.jpg',
+        duration: 310
+      }
+    ]
+
+    const result = buildRankedAlbumShelf({
+      source: 'apple',
+      collectedAlbums,
+      likedTracks,
+      playCountMap: new Map()
+    })
+
+    expect(result.totalCount).toBe(2)
+    expect(result.visibleAlbums.map((a) => a.id)).toEqual(['1440857781', '1440999001'])
+    expect(result.visibleAlbums[0].collectedTrackCount).toBe(1)
+    expect(result.visibleAlbums[1].collectedTrackCount).toBe(1)
+  })
 })

@@ -1449,23 +1449,80 @@ export class KugouProvider implements OnlineMusicProvider {
       return { ok: false, liked: !like, synced: false, message: '未找到我喜欢歌单或曲目 Hash' }
     }
 
+    const numericListId = Number(likedRef.listId) || likedRef.listId
+    const numericUserId = Number(this.bridge.getUserId()) || undefined
+
+    const resolveLiveCloudFileId = async (): Promise<string> => {
+      const localCounts = this.ctx.db.getPlayCountMap(this.source)
+      const cloudTracks = await this.paginatePlaylistEndpoint(
+        'playlist_track_all_new',
+        (page) => ({ listid: numericListId, page, pagesize: KUGOU_MAX_PAGE_SIZE }),
+        true,
+        localCounts,
+        this.playlistTrackCountMap.get(likedRef.globalCollectionId) ?? 0
+      )
+      const targetAudioId = String(track.extra?.albumAudioId || track.extra?.mixsongid || '').trim()
+      const matched = cloudTracks.find((t) => {
+        const th = String(t.extra?.hash || t.id || '').toUpperCase()
+        if (th && th === hash) return true
+        const ta = String(t.extra?.albumAudioId || t.extra?.mixsongid || '').trim()
+        return Boolean(targetAudioId && ta && ta === targetAudioId)
+      })
+      return matched?.extra?.fileId || ''
+    }
+
     try {
       if (like) {
         const entry = `${track.title.replace(/[|,]/g, ' ')}|${hash}|${track.extra?.albumId || 0}|${track.extra?.albumAudioId || 0}`
-        await this.bridge.request('playlist_tracks_add', { listid: likedRef.listId, data: entry })
+        const addRes = await this.bridge.request('playlist_tracks_add', {
+          listid: numericListId,
+          ...(numericUserId ? { userid: numericUserId } : {}),
+          data: entry
+        })
+        const addedInfo = listOf(addRes)[0] ?? dataOf(addRes)
+        const addedFileId = String(
+          valueOf(addedInfo, 'fileid', 'FileID', 'fileId', 'file_id') ?? ''
+        ).trim()
+        if (addedFileId && Number(addedFileId) > 0) {
+          this.likedFileIdByHash.set(hash, addedFileId)
+        }
         this.likedTrackIds.add(track.id)
         return { ok: true, liked: true, synced: true }
       } else {
-        let fileId = track.extra?.fileId || this.likedFileIdByHash.get(hash) || ''
-        if (!fileId) {
-          const likedTracks = await this.getPlaylistTracks(likedRef.globalCollectionId)
-          const matched = likedTracks.find((t) => (t.extra?.hash || t.id).toUpperCase() === hash)
-          fileId = matched?.extra?.fileId || ''
+        // Always prefer the real private cloudlist fileid from likedFileIdByHash (not track.extra.fileId which may belong to another playlist!)
+        let fileId = this.likedFileIdByHash.get(hash) || ''
+        if (!fileId || !(Number(fileId) > 0)) {
+          fileId = await resolveLiveCloudFileId()
         }
-        if (!fileId) {
-          return { ok: false, liked: true, synced: false, message: '未找到该歌曲在喜欢列表中的行号' }
+        if (!fileId || !(Number(fileId) > 0)) {
+          // Track is already absent from the live liked cloudlist
+          this.likedTrackIds.delete(track.id)
+          this.likedFileIdByHash.delete(hash)
+          return { ok: true, liked: false, synced: true }
         }
-        await this.bridge.request('playlist_tracks_del', { listid: likedRef.listId, fileids: fileId })
+        try {
+          await this.bridge.request('playlist_tracks_del', {
+            listid: numericListId,
+            ...(numericUserId ? { userid: numericUserId } : {}),
+            fileids: String(fileId)
+          })
+        } catch (delErr) {
+          // Error 30206 (stale/mismatched fileid): force-refresh live cloudlist fileid and retry once
+          this.likedFileIdByHash.delete(hash)
+          const freshFileId = await resolveLiveCloudFileId()
+          if (!freshFileId || !(Number(freshFileId) > 0)) {
+            this.likedTrackIds.delete(track.id)
+            return { ok: true, liked: false, synced: true }
+          }
+          if (freshFileId === fileId) {
+            throw delErr
+          }
+          await this.bridge.request('playlist_tracks_del', {
+            listid: numericListId,
+            ...(numericUserId ? { userid: numericUserId } : {}),
+            fileids: String(freshFileId)
+          })
+        }
         this.likedTrackIds.delete(track.id)
         this.likedFileIdByHash.delete(hash)
         return { ok: true, liked: false, synced: true }

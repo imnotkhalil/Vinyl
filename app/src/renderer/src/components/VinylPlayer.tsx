@@ -36,7 +36,7 @@ import { formatDuration } from '../utils/formatTime'
 import { ClockScreensaver } from './ClockScreensaver'
 import { CoverArt } from './CoverArt'
 import { FluidBackdrop } from './FluidBackdrop'
-import { StageLyricsRibbon } from './LyricsOverlay'
+import { SplitLyricsPanel, StageLyricsRibbon } from './LyricsOverlay'
 import {
   CassetteDeckStage,
   CdPlayerStage,
@@ -103,6 +103,38 @@ interface VinylPlayerProps {
 }
 
 type RightPopoverMode = 'appearance' | 'audio' | null
+
+const SPLIT_LYRICS_OFFSET_STORAGE_KEY = 'vinyl_split_lyrics_offset_x_v1'
+const SPLIT_LYRICS_OPEN_STORAGE_KEY = 'vinyl_split_lyrics_open_v1'
+
+function loadSplitLyricsOffsetX(): number {
+  try {
+    const raw = window.localStorage.getItem(SPLIT_LYRICS_OFFSET_STORAGE_KEY)
+    if (raw !== null) {
+      const n = Number(raw)
+      if (Number.isFinite(n)) return Math.max(-220, Math.min(220, Math.round(n)))
+    }
+    // Migrate from previous layout key if present
+    const legacy = window.localStorage.getItem('vinyl_split_lyrics_layout_v1')
+    if (legacy) {
+      const parsed = JSON.parse(legacy) as { offsetX?: number }
+      if (Number.isFinite(Number(parsed.offsetX))) {
+        return Math.max(-220, Math.min(220, Math.round(Number(parsed.offsetX))))
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return 0
+}
+
+function loadSplitLyricsOpen(): boolean {
+  try {
+    return window.localStorage.getItem(SPLIT_LYRICS_OPEN_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 type AudioConsoleTab = 'sound' | 'eq' | 'sleep'
 const AUDIO_TAB_ORDER: AudioConsoleTab[] = ['sound', 'eq', 'sleep']
 
@@ -224,6 +256,10 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const [appearanceTab, setAppearanceTab] = useState<AppearanceTab>('hardware')
   const [appearanceTabDir, setAppearanceTabDir] = useState<1 | -1>(1)
   const [clockScreensaverOpen, setClockScreensaverOpen] = useState(false)
+  const [splitLyricsOpen, setSplitLyricsOpen] = useState<boolean>(() => loadSplitLyricsOpen())
+  const [splitLyricsOffsetX, setSplitLyricsOffsetX] = useState<number>(() =>
+    loadSplitLyricsOffsetX()
+  )
   const [audioTab, setAudioTab] = useState<AudioConsoleTab>('sound')
   const [audioTabDir, setAudioTabDir] = useState<1 | -1>(1)
   const [outputOpen, setOutputOpen] = useState(false)
@@ -231,6 +267,27 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const outputPresence = useAnimatedPresence(outputOpen, 240)
   const appearancePresence = useAnimatedPresence(rightPopover === 'appearance', 240)
   const audioPresence = useAnimatedPresence(rightPopover === 'audio', 240)
+
+  const handleSetSplitLyricsOpen = (next: boolean) => {
+    setSplitLyricsOpen(next)
+    try {
+      window.localStorage.setItem(SPLIT_LYRICS_OPEN_STORAGE_KEY, next ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleSplitLyricsOffsetXChange = (nextX: number, commit = false) => {
+    const clamped = Math.max(-220, Math.min(220, Math.round(nextX)))
+    setSplitLyricsOffsetX(clamped)
+    if (commit) {
+      try {
+        window.localStorage.setItem(SPLIT_LYRICS_OFFSET_STORAGE_KEY, String(clamped))
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   const switchAppearanceTab = (next: AppearanceTab) => {
     if (next === appearanceTab) return
@@ -551,6 +608,22 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
     onCinemaBarsHiddenChange
   ])
 
+  // Remember user's chosen lyrics presentation mode across track switches (never auto-reset when lyrics briefly reload)
+  const splitLyricsActive = splitLyricsOpen && hardwareMode !== 'cinema'
+
+  useEffect(() => {
+    if (!splitLyricsActive) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopImmediatePropagation()
+        handleSetSplitLyricsOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [splitLyricsActive])
+
   const hudClass = zenHidden ? 'zen-hidden' : ''
 
   const openCurrentAlbumDetail = () => {
@@ -603,8 +676,13 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
       />
 
       {/* Main Centerpiece: 4 Physical Player Form Factors (Vinyl / Transparent Cassette / Laser CD / Cinema) */}
-      {hardwareMode === 'vinyl' && (
-        <div className={`turntable-stage ${deckStyle !== 'none' ? 'has-deck' : ''}`}>
+      {(hardwareMode === 'vinyl' ||
+        (splitLyricsActive && (hardwareMode === 'cd' || hardwareMode === 'cassette'))) && (
+        <div
+          className={`turntable-stage ${deckStyle !== 'none' && hardwareMode === 'vinyl' ? 'has-deck' : ''} ${
+            splitLyricsActive ? 'is-split-lyrics' : ''
+          }`}
+        >
           <div
             ref={sleeveSceneRef}
             className={`sleeve-flip-scene ${fromShelf ? 'from-shelf' : ''} ${
@@ -616,8 +694,18 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
             <div className={`sleeve-flip-card ${showLyrics ? 'flipped' : ''}`}>
               <div
                 className="sleeve-flip-face sleeve-flip-front"
-                onClick={toggleLyrics}
-                title="点击封套翻面查看唱片内页"
+                onClick={() => {
+                  if (splitLyricsActive) {
+                    handleSetSplitLyricsOpen(false)
+                  } else {
+                    toggleLyrics()
+                  }
+                }}
+                title={
+                  splitLyricsActive
+                    ? '点击封套收起歌词、恢复唱片播放台'
+                    : '点击封套翻面查看唱片内页'
+                }
               >
                 <div className="cover-swap-layer cover-swap-base">
                   <CoverArt
@@ -667,43 +755,68 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
             </div>
           </div>
 
-          {/* Turntable Plinth Wrapper (none = exact original floating vinyl; walnut / aluminum / acrylic = physical Hi-Fi deck) */}
-          <div className={`turntable-disc-wrap turntable-deck deck-${deckStyle}`}>
-            {deckStyle !== 'none' && (
-              <>
-                <div className="deck-plinth-chassis" aria-hidden="true">
-                  <span className="deck-screw tl" />
-                  <span className="deck-screw tr" />
-                  <span className="deck-screw bl" />
-                  <span className="deck-screw br" />
-                  <span className={`deck-power-led ${isPlaying && !isFlippingSide ? 'lit' : ''}`} />
-                  <span className="deck-speed-plate">33⅓ · HI-FI</span>
+          <div className={`turntable-right-slot ${splitLyricsActive ? 'is-split-lyrics' : ''}`}>
+            {hardwareMode === 'vinyl' && (
+              <div className={`turntable-disc-wrap turntable-deck deck-${deckStyle}`}>
+                <div
+                  className={`turntable-disc-retract-layer ${
+                    splitLyricsActive ? 'is-retracted' : ''
+                  }`}
+                >
+                  {deckStyle !== 'none' && (
+                    <>
+                      <div className="deck-plinth-chassis" aria-hidden="true">
+                        <span className="deck-screw tl" />
+                        <span className="deck-screw tr" />
+                        <span className="deck-screw bl" />
+                        <span className="deck-screw br" />
+                        <span
+                          className={`deck-power-led ${isPlaying && !isFlippingSide && !splitLyricsActive ? 'lit' : ''}`}
+                        />
+                        <span className="deck-speed-plate">33⅓ · HI-FI</span>
+                      </div>
+                      <div className="deck-platter-well" aria-hidden="true" />
+                    </>
+                  )}
+
+                  <VinylDisc
+                    track={currentTrack}
+                    isPlaying={isPlaying && !isFlippingSide && !splitLyricsActive}
+                    material={settings.vinylMaterial}
+                    palette={palette}
+                    sideLabel={activeSideLabel}
+                    isFlipping={isFlippingSide}
+                    onClickDisc={() => void togglePlayPause()}
+                  />
+                  <Tonearm
+                    isPlaying={isPlaying && !isFlippingSide && !splitLyricsActive}
+                    currentTime={currentTime}
+                    duration={duration}
+                    onTogglePlay={() => void togglePlayPause()}
+                    onSeek={seekTo}
+                  />
                 </div>
-                <div className="deck-platter-well" aria-hidden="true" />
-              </>
+              </div>
             )}
 
-            <VinylDisc
+            <SplitLyricsPanel
               track={currentTrack}
-              isPlaying={isPlaying && !isFlippingSide}
-              material={settings.vinylMaterial}
-              palette={palette}
-              sideLabel={activeSideLabel}
-              isFlipping={isFlippingSide}
-              onClickDisc={() => void togglePlayPause()}
-            />
-            <Tonearm
-              isPlaying={isPlaying && !isFlippingSide}
+              lines={lyrics}
               currentTime={currentTime}
               duration={duration}
-              onTogglePlay={() => void togglePlayPause()}
+              isPlaying={isPlaying}
+              showTranslation={settings.showLyricTranslation}
+              active={splitLyricsActive}
+              offsetX={splitLyricsOffsetX}
+              fontScale={settings.splitLyricsFontScale ?? 1}
+              onOffsetXChange={handleSplitLyricsOffsetXChange}
               onSeek={seekTo}
             />
           </div>
         </div>
       )}
 
-      {hardwareMode === 'cassette' && (
+      {hardwareMode === 'cassette' && !splitLyricsActive && (
         <CassetteDeckStage
           track={currentTrack}
           isPlaying={isPlaying}
@@ -718,7 +831,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
         />
       )}
 
-      {hardwareMode === 'cd' && (
+      {hardwareMode === 'cd' && !splitLyricsActive && (
         <CdPlayerStage
           track={currentTrack}
           isPlaying={isPlaying}
@@ -749,12 +862,12 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
         />
       )}
 
-      {/* Synchronized Pure-White Karaoke Lyrics centered strictly between Hardware Stage and Bottom Player Dock (hidden in Cinema mode) */}
-      {hardwareMode !== 'cinema' && settings.showStageLyrics && !showLyrics && lyrics.length > 0 && (
+      {/* Synchronized Pure-White Karaoke Lyrics centered strictly between Hardware Stage and Bottom Player Dock (click to expand Split Lyrics; stays visible even when sleeve is flipped) */}
+      {hardwareMode !== 'cinema' && settings.showStageLyrics && lyrics.length > 0 && (
         <div
           className={`stage-lyrics-band ${
             dockHovering || settings.pinPlayerDockExpanded ? 'dock-expanded' : ''
-          }`}
+          } ${splitLyricsActive ? 'is-split-hidden' : ''}`}
         >
           <StageLyricsRibbon
             lines={lyrics}
@@ -763,6 +876,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
             isPlaying={isPlaying}
             showTranslation={settings.showLyricTranslation}
             dockExpanded={false}
+            onClick={() => handleSetSplitLyricsOpen(true)}
           />
         </div>
       )}
@@ -925,7 +1039,12 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                           key={mode.id}
                           type="button"
                           className={`player-pop-chip is-hardware-tile ${hardwareMode === mode.id ? 'active' : ''}`}
-                          onClick={() => void updateSettings({ playerHardwareMode: mode.id })}
+                          onClick={() => {
+                            if (mode.id !== 'cinema' && splitLyricsOpen) {
+                              handleSetSplitLyricsOpen(false)
+                            }
+                            void updateSettings({ playerHardwareMode: mode.id })
+                          }}
                         >
                           <strong>{mode.label}</strong>
                           <span>{mode.desc}</span>
@@ -933,6 +1052,56 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
                       ))}
                     </div>
                   </div>
+
+                  {splitLyricsActive && (
+                    <div className="player-pop-section">
+                      <div className="player-pop-label">
+                        <Sparkles size={13} />
+                        <span>分栏歌词字号</span>
+                        <span className="player-pop-badge">
+                          {Math.round((settings.splitLyricsFontScale ?? 1) * 100)}%
+                        </span>
+                      </div>
+                      <div className="output-vol-row">
+                        <input
+                          type="range"
+                          min={0.75}
+                          max={1.35}
+                          step={0.01}
+                          value={Math.min(1.35, Math.max(0.75, settings.splitLyricsFontScale ?? 1))}
+                          onChange={(e) =>
+                            previewSettings({ splitLyricsFontScale: Number(e.target.value) })
+                          }
+                          onPointerUp={(e) =>
+                            void updateSettings({
+                              splitLyricsFontScale: Number((e.target as HTMLInputElement).value)
+                            })
+                          }
+                          onKeyUp={(e) =>
+                            void updateSettings({
+                              splitLyricsFontScale: Number((e.target as HTMLInputElement).value)
+                            })
+                          }
+                          className="output-vol-slider"
+                          aria-label="分栏歌词字号大小"
+                        />
+                        <button
+                          type="button"
+                          className="player-pop-chip"
+                          onClick={() => void updateSettings({ splitLyricsFontScale: 1 })}
+                          disabled={Math.abs((settings.splitLyricsFontScale ?? 1) - 1) < 0.01}
+                          style={{
+                            padding: '4px 10px',
+                            flexShrink: 0,
+                            opacity: Math.abs((settings.splitLyricsFontScale ?? 1) - 1) < 0.01 ? 0.45 : 1
+                          }}
+                          title="恢复默认歌词大小"
+                        >
+                          默认
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {hardwareMode === 'vinyl' && (
                     <div className="player-pop-section">

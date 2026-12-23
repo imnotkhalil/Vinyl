@@ -133,8 +133,11 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   // ---- Dual-State Hover Pill (ONLY inside VinylPlayer; progress pill NEVER auto-hides!) ----
   const [playerExpanded, setPlayerExpanded] = useState(false)
   const [scrubRatio, setScrubRatio] = useState<number | null>(null)
+  const scrubRatioRef = useRef<number | null>(null)
   const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const progressBarRef = useRef<HTMLDivElement | null>(null)
+
+  const effectiveDuration = duration > 0 ? duration : currentTrack?.duration ?? 0
 
   const isExpanded = isPlayerView && (pinPlayerDockExpanded || playerExpanded)
 
@@ -177,24 +180,32 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   }
 
   const handleProgressDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (duration <= 0) return
+    if (effectiveDuration <= 0) return
+    e.stopPropagation()
     e.currentTarget.setPointerCapture(e.pointerId)
-    setScrubRatio(ratioFromPointer(e.clientX))
+    const nextRatio = ratioFromPointer(e.clientX)
+    scrubRatioRef.current = nextRatio
+    setScrubRatio(nextRatio)
   }
 
   const handleProgressMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
-    setScrubRatio(ratioFromPointer(e.clientX))
+    const nextRatio = ratioFromPointer(e.clientX)
+    scrubRatioRef.current = nextRatio
+    setScrubRatio(nextRatio)
   }
 
   const handleProgressUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+    const hadCapture = e.currentTarget.hasPointerCapture(e.pointerId)
+    if (hadCapture) {
       e.currentTarget.releasePointerCapture(e.pointerId)
     }
-    if (scrubRatio !== null && duration > 0) {
-      seekTo(scrubRatio * duration)
-    }
+    const finalRatio = scrubRatioRef.current ?? (hadCapture ? ratioFromPointer(e.clientX) : null)
+    scrubRatioRef.current = null
     setScrubRatio(null)
+    if (finalRatio !== null && effectiveDuration > 0) {
+      seekTo(finalRatio * effectiveDuration)
+    }
   }
 
   if (isCollageView) return null
@@ -202,10 +213,10 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   const liveRatio =
     scrubRatio !== null
       ? scrubRatio
-      : duration > 0
-        ? Math.max(0, Math.min(1, currentTime / duration))
+      : effectiveDuration > 0
+        ? Math.max(0, Math.min(1, currentTime / effectiveDuration))
         : 0
-  const displayedTime = scrubRatio !== null ? scrubRatio * duration : currentTime
+  const displayedTime = scrubRatio !== null ? scrubRatio * effectiveDuration : currentTime
 
   // ---- Morphing Dual Pill on VinylPlayer (Always visible progress bar, fixed Prev/Next, marquee title, no volume) ----
   if (isPlayerView) {
@@ -354,6 +365,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                 onPointerDown={handleProgressDown}
                 onPointerMove={handleProgressMove}
                 onPointerUp={handleProgressUp}
+                onPointerCancel={handleProgressUp}
                 title="点击或拖动调节进度"
               >
                 <div
@@ -361,7 +373,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                   style={{ width: `${(liveRatio * 100).toFixed(2)}%` }}
                 />
               </div>
-              <span className="morph-time">{formatDuration(duration)}</span>
+              <span className="morph-time">{formatDuration(effectiveDuration)}</span>
             </div>
           </div>
 
@@ -486,7 +498,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
       {/* Illuminated Glowing Progress Bar (matches video: luminous white filament + blooming glowing orb on hover/scrub) */}
       <div
         ref={progressBarRef}
-        className={`capsule-progress-bar ${currentTrack && duration > 0 ? 'is-interactive' : ''} ${
+        className={`capsule-progress-bar ${currentTrack && effectiveDuration > 0 ? 'is-interactive' : ''} ${
           scrubRatio !== null ? 'is-scrubbing' : ''
         }`}
         onPointerDown={handleProgressDown}
@@ -494,8 +506,8 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
         onPointerUp={handleProgressUp}
         onPointerCancel={handleProgressUp}
         title={
-          currentTrack && duration > 0
-            ? `${formatDuration(displayedTime)} / ${formatDuration(duration)}（点击或拖动调节进度）`
+          currentTrack && effectiveDuration > 0
+            ? `${formatDuration(displayedTime)} / ${formatDuration(effectiveDuration)}（点击或拖动调节进度）`
             : '播放进度'
         }
       >
@@ -504,7 +516,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
             className="capsule-progress-fill"
             style={{ width: `${(liveRatio * 100).toFixed(2)}%` }}
           />
-          {currentTrack && duration > 0 && (
+          {currentTrack && effectiveDuration > 0 && (
             <div
               className="capsule-progress-thumb"
               style={{ left: `${(liveRatio * 100).toFixed(2)}%` }}

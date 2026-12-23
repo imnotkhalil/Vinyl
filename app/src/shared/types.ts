@@ -434,6 +434,8 @@ export interface AppSettings {
   dynamicIslandSkin?: DynamicIslandSkin
   /** Lyric font weight (300..700, default 600) for Dynamic Island & Player stage lyrics */
   lyricFontWeight?: number
+  /** Split-screen scrolling lyrics font size scale (0.75..1.35, default 1.0) */
+  splitLyricsFontScale?: number
   /** Whether Daily Vinyl Unbox shrink-wrap modal auto-opens once per day (default true) */
   dailyUnboxEnabled?: boolean
   /** Whether the user has completed first-run audio source login/onboarding */
@@ -569,6 +571,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   dynamicIslandScale: 100,
   dynamicIslandSkin: 'classic',
   lyricFontWeight: 600,
+  splitLyricsFontScale: 1,
   dailyUnboxEnabled: true,
   hasCompletedOnboarding: false
 }

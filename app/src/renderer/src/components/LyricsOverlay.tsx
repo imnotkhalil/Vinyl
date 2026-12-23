@@ -1,10 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   findActiveLyricIndex,
   getLineVocalEndTime,
   isNonChineseLyrics
 } from '../../../shared/lrcParser'
-import type { LyricLine } from '../../../shared/types'
+import type { LyricLine, Track } from '../../../shared/types'
 import { getExactLyricClock, useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
 import { isWindowBackgrounded, subscribeWindowVisibility } from '../utils/windowVisibility'
@@ -316,9 +316,460 @@ export const StageLyricsRibbon: React.FC<StageLyricsRibbonProps> = ({
       className={`stage-lyrics-ribbon ${dockExpanded ? 'dock-lifted' : ''}`}
       onClick={onClick}
       type="button"
+      title="点击展开完整滚动歌词"
     >
       {content}
     </button>
+  )
+}
+
+interface SplitLyricsPanelProps {
+  track: Track | null
+  lines: LyricLine[]
+  currentTime: number
+  duration: number
+  isPlaying: boolean
+  showTranslation: boolean
+  active: boolean
+  offsetX?: number
+  fontScale?: number
+  onOffsetXChange?: (nextX: number, commit?: boolean) => void
+  onSeek: (timeSec: number) => void
+}
+
+const SPLIT_LYRICS_OFFSET_LIMIT = 220
+
+/**
+ * Split-screen Editorial Scrolling Lyrics Stage (revealed on the right when clicking the bottom lyrics):
+ * - Song title + artist header
+ * - Optical depth-of-field blur on surrounding lines
+ * - Staggered elastic drag-lag cascade when lines advance ("拖动效果")
+ * - Mouse-wheel & vertical pointer-drag scrolling with direct click-any-line seek
+ * - Direct horizontal pointer-drag anywhere on the lyrics column to reposition horizontally
+ */
+export const SplitLyricsPanel: React.FC<SplitLyricsPanelProps> = ({
+  track,
+  lines,
+  currentTime,
+  duration,
+  isPlaying,
+  showTranslation,
+  active,
+  offsetX = 0,
+  fontScale = 1,
+  onOffsetXChange,
+  onSeek
+}) => {
+  const smoothTime = useMonotonicPlaybackTime(currentTime, isPlaying, active && lines.length > 0)
+  const activeIdx = useMemo(() => findActiveLyricIndex(lines, smoothTime), [lines, smoothTime])
+  const resolvedIdx = activeIdx >= 0 ? activeIdx : 0
+
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const lineRefs = useRef<Array<HTMLButtonElement | null>>([])
+
+  const safeFontScale = Math.max(0.75, Math.min(1.35, Number(fontScale) || 1))
+  const prevFontScaleRef = useRef(safeFontScale)
+  const fontJustChanged = prevFontScaleRef.current !== safeFontScale
+  const [isResizingFont, setIsResizingFont] = useState(false)
+  const fontResizeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const [autoOffsetY, setAutoOffsetY] = useState(0)
+  const [reelAnimated, setReelAnimated] = useState(false)
+  const [hoveringPanel, setHoveringPanel] = useState(false)
+  const [draggingX, setDraggingX] = useState(false)
+  const [showEmptyHint, setShowEmptyHint] = useState(false)
+
+  // Manual wheel / pointer-drag browsing state (auto-returns to active lyric after 3.2s idle)
+  const [manualScrollY, setManualScrollY] = useState<number | null>(null)
+  const [browseFocusIdx, setBrowseFocusIdx] = useState<number | null>(null)
+  const manualScrollYRef = useRef<number | null>(null)
+  const returnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const suppressClickUntilRef = useRef(0)
+  const latestOffsetXRef = useRef(offsetX)
+  latestOffsetXRef.current = offsetX
+  const dragRef = useRef({
+    down: false,
+    pointerId: -1,
+    startX: 0,
+    startY: 0,
+    startOffsetY: 0,
+    startOffsetX: 0,
+    allowVertical: true,
+    axis: null as 'x' | 'y' | null,
+    captured: false
+  })
+
+  const clearManualBrowse = useCallback(() => {
+    if (returnTimerRef.current) {
+      clearTimeout(returnTimerRef.current)
+      returnTimerRef.current = null
+    }
+    manualScrollYRef.current = null
+    setManualScrollY(null)
+    setBrowseFocusIdx(null)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (returnTimerRef.current) clearTimeout(returnTimerRef.current)
+      if (fontResizeTimerRef.current) clearTimeout(fontResizeTimerRef.current)
+    }
+  }, [])
+
+  // Reset browse & disable initial jump animation when switching tracks or opening panel
+  useEffect(() => {
+    clearManualBrowse()
+    setReelAnimated(false)
+  }, [track?.id, active, clearManualBrowse])
+
+  // Grace delay before showing "暂无歌词" while next track's lyrics are fetching
+  useEffect(() => {
+    if (!active || lines.length > 0) {
+      setShowEmptyHint(false)
+      return
+    }
+    const timer = setTimeout(() => setShowEmptyHint(true), 700)
+    return () => clearTimeout(timer)
+  }, [active, lines.length, track?.id])
+
+  const computeCenterOffsetForIdx = useCallback((idx: number): number | null => {
+    const vp = viewportRef.current
+    const el = lineRefs.current[idx]
+    if (!vp || !el) return null
+    const vpH = vp.clientHeight
+    if (vpH <= 0) return null
+    const center = el.offsetTop + el.offsetHeight / 2
+    const firstEl = lineRefs.current[0]
+    // Keep initial lines cleanly tucked near the song header (like reference), never pushing line 0 halfway down
+    const maxTopY = firstEl ? Math.max(12, 18 - firstEl.offsetTop) : 18
+    return Math.min(maxTopY, vpH * 0.42 - center)
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!active || lines.length === 0) return
+    if (prevFontScaleRef.current !== safeFontScale) {
+      prevFontScaleRef.current = safeFontScale
+      setIsResizingFont(true)
+      if (fontResizeTimerRef.current) clearTimeout(fontResizeTimerRef.current)
+      fontResizeTimerRef.current = setTimeout(() => {
+        setIsResizingFont(false)
+        fontResizeTimerRef.current = null
+      }, 140)
+    }
+    const nextY = computeCenterOffsetForIdx(resolvedIdx)
+    if (nextY === null) return
+    setAutoOffsetY(nextY)
+    if (!reelAnimated) {
+      const id = requestAnimationFrame(() => setReelAnimated(true))
+      return () => cancelAnimationFrame(id)
+    }
+    return undefined
+  }, [
+    active,
+    resolvedIdx,
+    lines.length,
+    showTranslation,
+    safeFontScale,
+    computeCenterOffsetForIdx,
+    reelAnimated
+  ])
+
+  useEffect(() => {
+    if (!active) return
+    const onResize = () => {
+      const nextY = computeCenterOffsetForIdx(resolvedIdx)
+      if (nextY !== null) setAutoOffsetY(nextY)
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [active, resolvedIdx, computeCenterOffsetForIdx])
+
+  const updateManualOffset = useCallback(
+    (rawNextY: number) => {
+      const vp = viewportRef.current
+      const firstEl = lineRefs.current[0]
+      const lastEl = lineRefs.current[lines.length - 1]
+      if (!vp || !firstEl || !lastEl) return
+      const vpCenter = vp.clientHeight * 0.42
+      const maxY = Math.max(18 - firstEl.offsetTop, vpCenter - (firstEl.offsetTop + firstEl.offsetHeight / 2))
+      const minY = vpCenter - (lastEl.offsetTop + lastEl.offsetHeight / 2)
+      const clampedY = Math.max(minY, Math.min(maxY, rawNextY))
+
+      manualScrollYRef.current = clampedY
+      setManualScrollY(clampedY)
+
+      // Determine line closest to center seek crosshair
+      let bestIdx = resolvedIdx
+      let bestDist = Infinity
+      for (let i = 0; i < lines.length; i += 1) {
+        const el = lineRefs.current[i]
+        if (!el) continue
+        const centerY = el.offsetTop + el.offsetHeight / 2 + clampedY
+        const dist = Math.abs(centerY - vpCenter)
+        if (dist < bestDist) {
+          bestDist = dist
+          bestIdx = i
+        }
+      }
+      setBrowseFocusIdx(bestIdx)
+
+      if (returnTimerRef.current) clearTimeout(returnTimerRef.current)
+      returnTimerRef.current = setTimeout(() => {
+        manualScrollYRef.current = null
+        setManualScrollY(null)
+        setBrowseFocusIdx(null)
+        returnTimerRef.current = null
+      }, 3200)
+    },
+    [lines.length, resolvedIdx]
+  )
+
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!active || lines.length <= 1) return
+    e.stopPropagation()
+    const baseY = manualScrollYRef.current ?? autoOffsetY
+    const delta = e.deltaMode === 1 ? e.deltaY * 32 : e.deltaY
+    updateManualOffset(baseY - delta * 0.85)
+  }
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!active || e.button !== 0) return
+    e.stopPropagation()
+    const inViewport = Boolean(viewportRef.current?.contains(e.target as Node))
+    dragRef.current = {
+      down: true,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startOffsetY: manualScrollYRef.current ?? autoOffsetY,
+      startOffsetX: latestOffsetXRef.current,
+      allowVertical: inViewport && lines.length > 1,
+      axis: null,
+      captured: false
+    }
+  }
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current
+    if (!d.down || e.pointerId !== d.pointerId) return
+    const dx = e.clientX - d.startX
+    const dy = e.clientY - d.startY
+
+    if (!d.axis) {
+      const dist = Math.hypot(dx, dy)
+      if (dist <= 7) return
+      if (!d.allowVertical || Math.abs(dx) > Math.abs(dy) * 1.15) {
+        d.axis = 'x'
+        setDraggingX(true)
+      } else {
+        d.axis = 'y'
+      }
+      if (!d.captured) {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId)
+          d.captured = true
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    if (d.axis === 'x') {
+      const clampedX = Math.max(
+        -SPLIT_LYRICS_OFFSET_LIMIT,
+        Math.min(SPLIT_LYRICS_OFFSET_LIMIT, Math.round(d.startOffsetX + dx))
+      )
+      latestOffsetXRef.current = clampedX
+      onOffsetXChange?.(clampedX, false)
+    } else if (d.axis === 'y') {
+      updateManualOffset(d.startOffsetY + dy)
+    }
+  }
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current
+    if (!d.down || e.pointerId !== d.pointerId) return
+    d.down = false
+    if (d.captured) {
+      d.captured = false
+      try {
+        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+          e.currentTarget.releasePointerCapture(e.pointerId)
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (d.axis === 'x') {
+      setDraggingX(false)
+      const snappedX = Math.abs(latestOffsetXRef.current) <= 6 ? 0 : latestOffsetXRef.current
+      latestOffsetXRef.current = snappedX
+      onOffsetXChange?.(snappedX, true)
+      suppressClickUntilRef.current = performance.now() + 80
+    } else if (d.axis === 'y') {
+      suppressClickUntilRef.current = performance.now() + 80
+    }
+    d.axis = null
+  }
+
+  const isBrowsing = manualScrollY !== null
+  const displayOffsetY = manualScrollY ?? autoOffsetY
+  const focusCenterIdx = browseFocusIdx ?? resolvedIdx
+
+  const activeLine = lines[resolvedIdx]
+  const fallbackTokens = useMemo(
+    () => (activeLine && !activeLine.words?.length ? buildKaraokeTokens(activeLine.text) : []),
+    [activeLine]
+  )
+  const lineEndTime = activeLine
+    ? getLineVocalEndTime(lines, resolvedIdx, duration)
+    : currentTime + 4
+
+  return (
+    <div
+      className={`split-lyrics-panel ${active ? 'is-active' : ''} ${
+        draggingX ? 'is-dragging-x' : ''
+      }`}
+      style={
+        {
+          '--split-offset-x': `${Math.round(offsetX)}px`,
+          '--split-font-scale': String(safeFontScale)
+        } as React.CSSProperties
+      }
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onMouseEnter={() => setHoveringPanel(true)}
+      onMouseLeave={() => setHoveringPanel(false)}
+      aria-hidden={!active}
+    >
+      {/* Editorial Song Title + Artist Header (drag horizontally to move; double-click to recenter) */}
+      {track && (
+        <div
+          className="split-lyrics-header"
+          onDoubleClick={(e) => {
+            e.stopPropagation()
+            onOffsetXChange?.(0, true)
+          }}
+          title="左右拖动可调节歌词水平位置 · 双击居中复位"
+        >
+          <div className="split-lyrics-title" title={track.title}>
+            {track.title}
+          </div>
+          <div className="split-lyrics-artist" title={track.artist}>
+            {track.artist}
+          </div>
+        </div>
+      )}
+
+      {/* Scrollable / Draggable Blurred Lyrics Viewport */}
+      <div
+        ref={viewportRef}
+        className={`split-lyrics-viewport ${isBrowsing ? 'is-browsing' : ''}`}
+        onWheel={handleWheel}
+      >
+        {lines.length === 0 ? (
+          showEmptyHint ? (
+            <div className="split-lyrics-empty">暂无歌词</div>
+          ) : null
+        ) : (
+        <div
+          className={`split-lyrics-reel ${
+            isBrowsing
+              ? 'is-manual'
+              : reelAnimated && !isResizingFont && !fontJustChanged
+                ? 'is-animated'
+                : ''
+          }`}
+          style={{ transform: `translate3d(0, ${displayOffsetY.toFixed(1)}px, 0)` }}
+        >
+          {lines.map((line, idx) => {
+            const dist = idx - focusCenterIdx
+            const absDist = Math.abs(dist)
+            const isActive = idx === resolvedIdx
+            const isBrowseFocus = isBrowsing && idx === focusCenterIdx
+            const isFarHidden = absDist > 7
+
+            // Optical depth-of-field blur ONLY on nearby visible lines (1..4) — avoids 80+ offscreen GPU blur layers!
+            const baseBlur =
+              isActive || isBrowseFocus || absDist > 5
+                ? 0
+                : absDist === 1
+                  ? 0.9
+                  : absDist === 2
+                    ? 1.9
+                    : absDist === 3
+                      ? 3.0
+                      : 4.0
+            const effectiveBlur =
+              isBrowsing || hoveringPanel ? Math.max(0, baseBlur * 0.32) : baseBlur
+
+            // Staggered elastic drag lag: active pulls first, surrounding lines cascade behind like silk
+            const dragDelayMs =
+              isBrowsing || absDist > 5
+                ? 0
+                : isActive
+                  ? 0
+                  : dist < 0
+                    ? Math.min(4, absDist) * 28
+                    : Math.min(5, absDist) * 44
+
+            const distClass = isActive
+              ? 'is-active'
+              : isBrowseFocus
+                ? 'is-browse-focus'
+                : absDist === 1
+                  ? 'is-near'
+                  : absDist === 2
+                    ? 'is-mid'
+                    : isFarHidden
+                      ? 'is-offscreen'
+                      : 'is-far'
+
+            return (
+              <button
+                key={`${line.time}-${idx}`}
+                ref={(el) => {
+                  lineRefs.current[idx] = el
+                }}
+                type="button"
+                className={`split-lyric-line ${distClass} ${effectiveBlur > 0.05 ? 'has-blur' : ''}`}
+                style={
+                  {
+                    '--split-blur': effectiveBlur > 0.05 ? `${effectiveBlur.toFixed(2)}px` : '0px',
+                    '--split-drag-delay': `${dragDelayMs}ms`
+                  } as React.CSSProperties
+                }
+                onClick={(e) => {
+                  e.stopPropagation()
+                  if (performance.now() < suppressClickUntilRef.current) return
+                  onSeek(line.time)
+                  clearManualBrowse()
+                }}
+              >
+                <div className="split-lyric-main">
+                  {isActive
+                    ? renderKaraokeLine(
+                        line,
+                        smoothTime,
+                        lineEndTime,
+                        '#ffffff',
+                        'rgba(255, 255, 255, 0.42)',
+                        fallbackTokens
+                      )
+                    : line.text}
+                </div>
+                {showTranslation && line.translation && (
+                  <div className="split-lyric-trans">{line.translation}</div>
+                )}
+              </button>
+            )
+          })}
+        </div>
+        )}
+      </div>
+    </div>
   )
 }
 

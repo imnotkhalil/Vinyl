@@ -6,7 +6,8 @@ import {
   Pause,
   Play,
   RefreshCw,
-  Shuffle
+  Shuffle,
+  Star
 } from 'lucide-react'
 import type { PaletteTheme, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
@@ -25,7 +26,10 @@ function formatSec(sec: number): string {
   return `${m}:${String(s).padStart(2, '0')}`
 }
 
-export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteChange }) => {
+export const ExploreView: React.FC<ExploreViewProps> = ({
+  isActive,
+  onPaletteChange
+}) => {
   const activeSource = useAppStore((s) => s.activeSource)
   const space = useAppStore((s) => s.spaces[s.activeSource])
   const currentTrack = useAppStore((s) => s.currentTrack)
@@ -39,6 +43,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
   const playTrackList = useAppStore((s) => s.playTrackList)
   const togglePlayPause = useAppStore((s) => s.togglePlayPause)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
+  const toggleFavoriteTrack = useAppStore((s) => s.toggleFavoriteTrack)
   const openArtist = useAppStore((s) => s.openArtist)
   const openAlbum = useAppStore((s) => s.openAlbum)
 
@@ -323,6 +328,24 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
           <span className="explore-play-pill">{t.playCount} 次</span>
         )}
         <span className="explore-track-dur">{formatSec(t.duration)}</span>
+        {t.source === 'apple' && (
+          <button
+            type="button"
+            className={`explore-heart-btn explore-star-btn ${t.favorited ? 'is-favorited' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation()
+              void toggleFavoriteTrack(t)
+            }}
+            title={
+              t.favorited
+                ? '已喜爱（同步于 Apple Music「喜爱的歌曲」，点击取消）'
+                : '喜爱并同步至 Apple Music「喜爱的歌曲」'
+            }
+            aria-label="Apple Music 喜爱"
+          >
+            <Star size={14} fill={t.favorited ? 'currentColor' : 'none'} />
+          </button>
+        )}
         <button
           type="button"
           className={`explore-heart-btn ${t.liked ? 'is-liked' : ''}`}
@@ -330,7 +353,15 @@ export const ExploreView: React.FC<ExploreViewProps> = ({ isActive, onPaletteCha
             e.stopPropagation()
             void toggleLikeTrack(t)
           }}
-          title={t.liked ? '取消喜欢' : '喜欢并同步到账号'}
+          title={
+            t.source === 'apple'
+              ? t.liked
+                ? '已在 Apple Music 资料库（点击移出）'
+                : '同步添加到 Apple Music 资料库'
+              : t.liked
+                ? '取消喜欢'
+                : '喜欢并同步到账号'
+          }
         >
           <Heart size={14} fill={t.liked ? 'currentColor' : 'none'} />
         </button>
