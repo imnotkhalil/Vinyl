@@ -13,6 +13,8 @@ import type {
   DesktopLyricsSnapshot,
   ExploreFeed,
   LibraryMenuAction,
+  ListeningCalendarSummary,
+  ListeningDayDetail,
   LocalFolderInfo,
   LyricLine,
   LyricResult,
@@ -23,12 +25,16 @@ import type {
   PlaylistMutationResult,
   QrLoginSession,
   QrPollResult,
+  RecordListeningInput,
   ScanProgressEvent,
   SearchResult,
   StreamResolution,
   Track,
   TrackNote,
-  TrackNoteColor
+  TrackNoteColor,
+  UpdateCheckResult,
+  UpdateDownloadProgress,
+  UpdateRoutePreference
 } from '../shared/types'
 
 export type RemoteCommand =
@@ -66,7 +72,9 @@ const vinylAPI = {
   onLibraryMenu: (cb: (action: LibraryMenuAction) => void) => {
     const handler = (_event: unknown, action: LibraryMenuAction) => cb(action)
     ipcRenderer.on('library:menu', handler)
-    return () => { ipcRenderer.removeListener('library:menu', handler) }
+    return () => {
+      ipcRenderer.removeListener('library:menu', handler)
+    }
   },
   // Memory hygiene
   trimMemory: (): void => {
@@ -76,13 +84,41 @@ const vinylAPI = {
       // ignore
     }
   },
-  // App info
+  // App info & updater
   getAppVersionInfo: (): Promise<{
     version: string
     electron: string
     chrome: string
     platform: string
   }> => ipcRenderer.invoke('app:getVersionInfo'),
+  getUpdateState: (): Promise<{
+    check: UpdateCheckResult | null
+    progress: UpdateDownloadProgress | null
+    downloadedFilePath: string | null
+  }> => ipcRenderer.invoke('updater:getState'),
+  checkForUpdates: (force = false): Promise<UpdateCheckResult> =>
+    ipcRenderer.invoke('updater:check', force),
+  downloadUpdate: (
+    routePreference: UpdateRoutePreference = 'auto'
+  ): Promise<{
+    ok: boolean
+    filePath?: string
+    route?: 'direct' | 'proxy'
+    cancelled?: boolean
+    error?: string
+  }> => ipcRenderer.invoke('updater:download', routePreference),
+  cancelUpdateDownload: (): Promise<boolean> => ipcRenderer.invoke('updater:cancel'),
+  installDownloadedUpdate: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('updater:install'),
+  revealDownloadedUpdate: (): Promise<boolean> => ipcRenderer.invoke('updater:reveal'),
+  openReleasePage: (): Promise<void> => ipcRenderer.invoke('updater:openRelease'),
+  onUpdateDownloadProgress: (cb: (ev: UpdateDownloadProgress) => void) => {
+    const handler = (_e: unknown, ev: UpdateDownloadProgress) => cb(ev)
+    ipcRenderer.on('updater:progress', handler)
+    return () => {
+      ipcRenderer.removeListener('updater:progress', handler)
+    }
+  },
   // Window
   minimizeWindow: (): Promise<void> => ipcRenderer.invoke('window:minimize'),
   maximizeWindow: (): Promise<boolean> => ipcRenderer.invoke('window:maximize'),
@@ -132,7 +168,8 @@ const vinylAPI = {
 
   // Local
   getLocalFolders: (): Promise<LocalFolderInfo[]> => ipcRenderer.invoke('local:getFolders'),
-  pickAndAddLocalFolder: (): Promise<LocalFolderInfo[] | null> => ipcRenderer.invoke('local:pickAndAddFolder'),
+  pickAndAddLocalFolder: (): Promise<LocalFolderInfo[] | null> =>
+    ipcRenderer.invoke('local:pickAndAddFolder'),
   removeLocalFolder: (folderPath: string): Promise<LocalFolderInfo[]> =>
     ipcRenderer.invoke('local:removeFolder', folderPath),
   rescanLocalFolders: (): Promise<LocalFolderInfo[]> => ipcRenderer.invoke('local:rescan'),
@@ -174,6 +211,12 @@ const vinylAPI = {
     ipcRenderer.invoke('library:getLyrics', track, Boolean(fastCacheOnly)),
   recordPlay: (source: MusicSource, trackId: string): Promise<number> =>
     ipcRenderer.invoke('library:recordPlay', source, trackId),
+  recordListening: (input: RecordListeningInput): Promise<void> =>
+    ipcRenderer.invoke('stats:recordListening', input),
+  getListeningCalendar: (source: MusicSource): Promise<ListeningCalendarSummary> =>
+    ipcRenderer.invoke('stats:getListeningCalendar', source),
+  getListeningDayDetail: (source: MusicSource, dateKey: string): Promise<ListeningDayDetail> =>
+    ipcRenderer.invoke('stats:getListeningDayDetail', source, dateKey),
   scrobblePlay: (track: Track, playedSec: number, sourceId?: string): Promise<boolean> =>
     ipcRenderer.invoke('library:scrobblePlay', track, playedSec, sourceId),
   toggleLikeTrack: (

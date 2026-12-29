@@ -1707,4 +1707,60 @@ export class KugouProvider implements OnlineMusicProvider {
     ]).filter((t) => !exclude.has(t.id))
     return seededShuffle(fresh, `kg-gyl-${Date.now()}`).slice(0, 15)
   }
+
+  async resolveTracksByIds(trackIds: string[]): Promise<Map<string, Track>> {
+    const result = new Map<string, Track>()
+    const uniqueIds = Array.from(new Set(trackIds.map((id) => id.trim()).filter(Boolean)))
+    if (uniqueIds.length === 0) return result
+
+    const upperToOrig = new Map<string, string>()
+    for (const id of uniqueIds) {
+      upperToOrig.set(id.toUpperCase(), id)
+    }
+
+    const acceptTrack = (t: Track): void => {
+      if (!t.id || !t.title || t.title === '未知曲目') return
+      const key = t.id.toUpperCase()
+      const orig = upperToOrig.get(key)
+      if (orig && !result.has(orig)) {
+        result.set(orig, { ...t, id: orig })
+      }
+    }
+
+    // 1. Scan liked / user playlists first (fast and complete for collected tracks)
+    if (this.bridge.hasAuthenticatedSession()) {
+      try {
+        const playlists = await this.getPlaylists()
+        const ordered = [
+          ...playlists.filter((p) => p.isLikedPlaylist),
+          ...playlists.filter((p) => !p.isLikedPlaylist)
+        ].slice(0, 4)
+        for (const pl of ordered) {
+          if (result.size >= uniqueIds.length) break
+          const tracks = await this.getPlaylistTracks(pl.id).catch(() => [])
+          for (const t of tracks) acceptTrack(t)
+        }
+      } catch {
+        // continue to direct hash lookup
+      }
+    }
+
+    // 2. Query KuGou audio metadata endpoint for any remaining hashes
+    const remaining = uniqueIds.filter((id) => !result.has(id))
+    for (let i = 0; i < remaining.length; i += 20) {
+      const chunk = remaining.slice(i, i + 20)
+      try {
+        const res = await this.bridge
+          .request('audio', { hash: chunk.join(',') })
+          .catch(() => null)
+        for (const raw of listOf(res)) {
+          acceptTrack(mapKugouTrack(raw, this.source))
+        }
+      } catch {
+        // continue
+      }
+    }
+
+    return result
+  }
 }

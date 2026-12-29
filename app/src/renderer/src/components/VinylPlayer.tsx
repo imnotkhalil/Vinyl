@@ -67,8 +67,8 @@ const BACKDROP_STYLE_OPTIONS: Array<{ id: BackdropStyle; label: string }> = [
   { id: 'prism', label: '棱镜色散' },
   { id: 'ripple', label: '静谧水波' },
   { id: 'bokeh', label: '暗房焦外' },
-  { id: 'louver', label: '长虹光栅' },
-  { id: 'vinyl_rings', label: '引力唱片轨' },
+  { id: 'obsidian_magma', label: '黑曜琉璃流脉' },
+  { id: 'ink_smoke', label: '液态水墨彩烟' },
   { id: 'ink_gold', label: '鎏金等高线' },
   { id: 'caustics', label: '深海焦散' },
   { id: 'aurora_veil', label: '极光丝幕' },
@@ -307,6 +307,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const [customPresetName, setCustomPresetName] = useState('')
   const [savingPreset, setSavingPreset] = useState(false)
   const [fromShelf] = useState(() => playerTransitionOrigin?.mode === 'shelf')
+  const [fromOverlay] = useState(() => !playerTransitionOrigin)
   const [displayedCover, setDisplayedCover] = useState<{
     key: string
     url?: string
@@ -337,7 +338,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
   const rawBackdropStyle = settings.backdropStyle ?? 'liquid'
   const backdropStyle: BackdropStyle = VALID_BACKDROP_STYLES.has(rawBackdropStyle)
     ? rawBackdropStyle
-    : 'eclipse_halo'
+    : 'ink_smoke'
   const clockStyle: ClockScreensaverStyle = settings.clockScreensaverStyle ?? 'frosted'
   const clockScale = Math.max(60, Math.min(160, Math.round(settings.clockScreensaverScale ?? 100)))
   const clockFontScale = Math.max(
@@ -661,7 +662,7 @@ export const VinylPlayer: React.FC<VinylPlayerProps> = ({
 
   return (
     <section
-      className={`player-scene ${fromShelf ? 'from-shelf' : ''}`}
+      className={`player-scene ${fromShelf ? 'from-shelf' : fromOverlay ? 'from-overlay' : ''}`}
       onPointerDown={() => {
         resetZenTimer()
         if (rightPopover) setRightPopover(null)

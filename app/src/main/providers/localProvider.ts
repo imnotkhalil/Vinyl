@@ -612,4 +612,16 @@ export class LocalProvider implements MusicProvider {
     const pool = fresh.length >= 4 ? fresh : allTracks
     return seededShuffle(pool, `loc-fm::${Date.now()}::${Math.random()}`).slice(0, 12)
   }
+
+  async resolveTracksByIds(trackIds: string[]): Promise<Map<string, Track>> {
+    const wanted = new Set(trackIds)
+    const map = new Map<string, Track>()
+    if (wanted.size === 0) return map
+    for (const track of this.ctx.db.getAllLocalTracks()) {
+      if (wanted.has(track.id)) {
+        map.set(track.id, track)
+      }
+    }
+    return map
+  }
 }

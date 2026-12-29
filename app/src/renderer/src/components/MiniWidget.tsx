@@ -80,16 +80,18 @@ export const MiniWidget: React.FC = () => {
           frameless
         />
 
-        {/* Hover Frosted Controls Overlay (drags freely anywhere outside buttons!) */}
+        {/* Hover Crystal Glass Controls Overlay (drags freely anywhere outside buttons!) */}
         <div
           style={
             {
               position: 'absolute',
               inset: 0,
               borderRadius: '50%',
-              background: 'radial-gradient(circle, rgba(10, 13, 19, 0.62) 0%, rgba(10, 13, 19, 0.48) 100%)',
-              backdropFilter: 'blur(5px)',
-              WebkitBackdropFilter: 'blur(5px)',
+              background:
+                'radial-gradient(circle, rgba(12, 16, 24, 0.64) 0%, rgba(10, 13, 20, 0.5) 100%)',
+              backdropFilter: 'blur(8px) saturate(165%)',
+              WebkitBackdropFilter: 'blur(8px) saturate(165%)',
+              boxShadow: 'inset 0 0 0 1px rgba(255, 255, 255, 0.22)',
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
@@ -97,15 +99,16 @@ export const MiniWidget: React.FC = () => {
               gap: '6%',
               padding: '10%',
               opacity: hovered ? 1 : 0,
-              transition: 'opacity 0.22s ease',
+              transition: 'opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1)',
               pointerEvents: hovered ? 'auto' : 'none',
               WebkitAppRegion: 'drag'
             } as React.CSSProperties
           }
         >
-          <div className="no-drag" style={{ display: 'flex', gap: 8 }}>
+          <div className="no-drag" style={{ display: 'flex', gap: 6 }}>
             <button
               className="tb-icon-btn"
+              style={{ borderRadius: '999px' }}
               onClick={() => window.vinylAPI?.sendRemoteCommand('openMain')}
               title="回到主窗口"
             >
@@ -113,6 +116,7 @@ export const MiniWidget: React.FC = () => {
             </button>
             <button
               className="tb-icon-btn close"
+              style={{ borderRadius: '999px' }}
               onClick={() => void window.vinylAPI?.toggleMiniWidget()}
               title="关闭挂件"
             >
@@ -124,13 +128,14 @@ export const MiniWidget: React.FC = () => {
             style={{
               fontSize: 'clamp(10.5px, 6.2vmin, 13.5px)',
               fontWeight: 600,
+              letterSpacing: '-0.01em',
               maxWidth: '82%',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
               textAlign: 'center',
-              color: '#fff',
-              textShadow: '0 1px 6px rgba(0,0,0,0.5)',
+              color: '#f8fafc',
+              textShadow: '0 1px 6px rgba(0,0,0,0.48)',
               pointerEvents: 'none'
             }}
           >
@@ -140,6 +145,7 @@ export const MiniWidget: React.FC = () => {
           <div className="no-drag" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button
               className="tb-icon-btn"
+              style={{ borderRadius: '999px' }}
               onClick={() => window.vinylAPI?.sendRemoteCommand('prev')}
               title="上一曲"
             >
@@ -152,12 +158,13 @@ export const MiniWidget: React.FC = () => {
                 width: 'clamp(30px, 19vmin, 42px)',
                 height: 'clamp(30px, 19vmin, 42px)',
                 borderRadius: '50%',
-                background: '#fff',
-                color: '#14181f',
+                background: 'linear-gradient(155deg, #ffffff 0%, #e2e8f0 100%)',
+                color: '#0f172a',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                boxShadow: '0 4px 12px rgba(0,0,0,0.35)'
+                boxShadow:
+                  '0 6px 16px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.95)'
               }}
             >
               {snapshot.isPlaying ? (
@@ -168,6 +175,7 @@ export const MiniWidget: React.FC = () => {
             </button>
             <button
               className="tb-icon-btn"
+              style={{ borderRadius: '999px' }}
               onClick={() => window.vinylAPI?.sendRemoteCommand('next')}
               title="下一曲"
             >

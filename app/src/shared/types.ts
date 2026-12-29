@@ -59,8 +59,8 @@ export type BackdropStyle =
   | 'prism'
   | 'ripple'
   | 'bokeh'
-  | 'louver'
-  | 'vinyl_rings'
+  | 'obsidian_magma'
+  | 'ink_smoke'
   | 'ink_gold'
   | 'caustics'
   | 'aurora_veil'
@@ -434,7 +434,7 @@ export interface AppSettings {
   dynamicIslandSkin?: DynamicIslandSkin
   /** Lyric font weight (300..700, default 600) for Dynamic Island & Player stage lyrics */
   lyricFontWeight?: number
-  /** Split-screen scrolling lyrics font size scale (0.75..1.35, default 1.0) */
+  /** Split-screen scrolling lyrics font size scale (0.75..1.50, default 1.0) */
   splitLyricsFontScale?: number
   /** Whether Daily Vinyl Unbox shrink-wrap modal auto-opens once per day (default true) */
   dailyUnboxEnabled?: boolean
@@ -453,6 +453,96 @@ export interface CacheStats {
   coverCount: number
   lyricCount: number
   totalBytes: number
+}
+
+export interface RecordListeningInput {
+  track: Track
+  /** Elapsed active playback seconds to add (strictly genuine playback time) */
+  deltaSec: number
+  /** Local date key YYYY-MM-DD (optional; defaults to server local date) */
+  dateKey?: string
+  /** Increment play event count when a track starts or crosses play threshold */
+  incrementPlayEvent?: boolean
+}
+
+export interface ListeningDaySummary {
+  /** Local calendar date YYYY-MM-DD */
+  dateKey: string
+  listenedSec: number
+  trackCount: number
+  topAlbumId?: string
+  topAlbumTitle?: string
+  topAlbumArtist?: string
+  topCoverUrl?: string
+}
+
+export interface ListeningCalendarSummary {
+  source: MusicSource
+  totalListenedSec: number
+  activeDays: number
+  currentStreak: number
+  longestStreak: number
+  days: ListeningDaySummary[]
+}
+
+export interface ListeningDayTrack {
+  track: Track
+  listenedSec: number
+  playEvents: number
+  lastPlayedAt: number
+}
+
+export interface ListeningDayDetail {
+  source: MusicSource
+  dateKey: string
+  listenedSec: number
+  trackCount: number
+  topAlbum: {
+    id: string
+    title: string
+    artist: string
+    coverUrl?: string
+    listenedSec: number
+    trackCount: number
+  } | null
+  tracks: ListeningDayTrack[]
+}
+
+export type UpdateRoutePreference = 'auto' | 'direct' | 'proxy'
+
+export interface UpdateAssetInfo {
+  name: string
+  size: number
+  directUrl: string
+  proxyUrl: string
+  runtimeKind: 'portable' | 'installer'
+}
+
+export interface UpdateCheckResult {
+  status: 'up-to-date' | 'available' | 'error'
+  currentVersion: string
+  latestVersion: string
+  tagName: string
+  releaseName?: string
+  releaseNotes?: string
+  publishedAt?: string
+  releaseUrl: string
+  asset?: UpdateAssetInfo | null
+  checkedVia?: 'direct' | 'proxy'
+  checkedAt: number
+  error?: string
+}
+
+export interface UpdateDownloadProgress {
+  phase: 'connecting' | 'downloading' | 'fallback' | 'completed' | 'cancelled' | 'error'
+  route: 'direct' | 'proxy'
+  percent: number
+  transferredBytes: number
+  totalBytes: number
+  bytesPerSecond: number
+  filePath?: string
+  message?: string
+  error?: string
 }
 
 export interface PaletteTheme {

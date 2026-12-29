@@ -100,15 +100,25 @@ const ColorWheelAlbumGrid = React.memo<ColorWheelAlbumGridProps>(
           </h3>
         </div>
 
-        {matchedAlbums.length === 0 ? (
+        {matchedAlbums.length === 0 && analyzing ? (
+          <div className="cw-skeleton-grid" aria-busy="true" aria-label="正在提取唱片封面主色调">
+            {[0, 1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="cw-skeleton-card">
+                <div className="cw-skeleton-cover crystal-sk" />
+                <div className="crystal-sk crystal-sk-bar is-row-title" />
+                <div className="crystal-sk crystal-sk-bar is-row-sub" />
+              </div>
+            ))}
+          </div>
+        ) : matchedAlbums.length === 0 ? (
           <div className="cw-empty-card">
-            <Palette size={26} />
+            <div className="onboarding-icon is-compact" aria-hidden="true">
+              <Palette size={22} strokeWidth={1.6} />
+            </div>
             <p>
               {allAlbumsCount === 0
                 ? '当前音源暂无专辑，请先登录或添加本地曲库'
-                : analyzing
-                  ? '正在提取唱片封面主色调，稍等片刻...'
-                  : '这个色相附近暂时没有唱片，拖动色环或点上方色块试试'}
+                : '这个色相附近暂时没有唱片，拖动色环或点上方色块试试'}
             </p>
           </div>
         ) : (

@@ -71,6 +71,7 @@ export interface MusicProvider {
   addTrackToPlaylist?(playlist: Playlist, track: Track): Promise<PlaylistMutationResult>
   createPlaylist?(title: string): Promise<CreatePlaylistResult>
   scrobblePlay?(track: Track, playedSec: number, sourceId?: string): Promise<boolean>
+  resolveTracksByIds?(trackIds: string[]): Promise<Map<string, Track>>
 }
 
 export interface OnlineMusicProvider extends MusicProvider {

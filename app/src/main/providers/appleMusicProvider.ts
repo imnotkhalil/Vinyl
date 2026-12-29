@@ -328,6 +328,7 @@ export class AppleMusicProvider implements OnlineMusicProvider {
       body?: unknown
       requireUser?: boolean
       userTokenOverride?: string
+      noCache?: boolean
     } = {}
   ): Promise<{ ok: boolean; status: number; data: unknown }> {
     const method = opts.method ?? 'GET'
@@ -341,6 +342,8 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     }
 
     const bodyStr = opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+    const isUserLibraryRead = method === 'GET' && rawPath.startsWith('v1/me/library')
+    const noCache = opts.noCache ?? isUserLibraryRead
 
     // Primary on Windows: execute through live WebView2 `music.apple.com` MusicKit instance
     if (!opts.userTokenOverride && this.isCompanionLoggedIn() && this.companion) {
@@ -348,7 +351,13 @@ export class AppleMusicProvider implements OnlineMusicProvider {
         method !== 'GET' || bodyStr !== undefined
           ? { method, ...(bodyStr !== undefined ? { body: bodyStr } : {}) }
           : undefined
-      return this.companion.apiRequest(rawPath, query, fetchOptions)
+      const fallbackDevToken = noCache
+        ? ((await getAppleMusicToken(this.ctx.cache).catch(() => null)) ?? undefined)
+        : undefined
+      return this.companion.apiRequest(rawPath, query, fetchOptions, {
+        noCache,
+        fallbackDevToken
+      })
     }
 
     const devToken = await getAppleMusicToken(this.ctx.cache)
@@ -379,7 +388,12 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     const url = search ? `${baseUrl}?${search}` : baseUrl
 
     try {
-      const res = await fetch(url, { method, headers, body: bodyStr })
+      const res = await fetch(url, {
+        method,
+        headers,
+        body: bodyStr,
+        ...(noCache ? { cache: 'no-store' as const } : {})
+      })
       const data = res.status === 204 ? null : await res.json().catch(() => null)
       return { ok: res.ok, status: res.status, data }
     } catch {
@@ -537,16 +551,115 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     this.ctx.emitLibraryChanged('apple')
   }
 
+  /**
+   * Fetches songs most recently added to the user's Apple Music Cloud Library (from official Apple Music
+   * apps on iPhone / Mac / Windows / Web as well as Vinyl) using `/v1/me/library/recently-added`, which
+   * returns strict newest-first chronological order even when `/v1/me/library/songs` is alphabetical.
+   */
+  private async fetchRecentlyAddedLibraryTracks(
+    localCounts: Map<string, number>
+  ): Promise<Track[]> {
+    const pages = await Promise.all([
+      this.ampGet('/v1/me/library/recently-added?limit=25&offset=0&include=tracks,catalog', true).catch(
+        () => null
+      ),
+      this.ampGet('/v1/me/library/recently-added?limit=25&offset=25&include=tracks,catalog', true).catch(
+        () => null
+      )
+    ])
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const rawItems: any[] = []
+    for (const p of pages) {
+      if (Array.isArray(p?.data)) rawItems.push(...p.data)
+    }
+    if (rawItems.length === 0) return []
+
+    const collected: Track[] = []
+    const seen = new Set<string>()
+    const absorbTrack = (
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      raw: any,
+      fallbackAlbum?: Partial<Album>
+    ) => {
+      if (!raw) return
+      const t = mapAppleTrack(raw, fallbackAlbum)
+      t.liked = true
+      this.libraryTrackIds.add(t.id)
+      if (t.extra?.catalogId) {
+        this.libraryTrackIds.add(t.extra.catalogId)
+        if (t.id.startsWith('i.')) {
+          this.librarySongIdByCatalogId.set(t.extra.catalogId, t.id)
+        }
+      }
+      this.decorateTrackFlags(t)
+      t.playCount = localCounts.get(t.id) ?? 0
+      const key = t.extra?.catalogId || t.id
+      if (seen.has(key)) return
+      seen.add(key)
+      collected.push(t)
+    }
+
+    const albumsToExpand: Array<{ id: string; fallback: Partial<Album> }> = []
+    for (const item of rawItems) {
+      const type = String(item?.type ?? '')
+      if (type === 'library-songs' || type === 'songs') {
+        absorbTrack(item)
+      } else if (type === 'library-albums') {
+        const attr = item?.attributes ?? {}
+        const catRel = item?.relationships?.catalog?.data?.[0]
+        const catAttr = catRel?.attributes ?? {}
+        const fallback: Partial<Album> = {
+          id: String(catRel?.id || item.id || ''),
+          title: String(catAttr.name ?? attr.name ?? '未知专辑'),
+          artist: String(catAttr.artistName ?? attr.artistName ?? '未知艺术家'),
+          coverUrl:
+            formatAppleArtwork(catAttr.artwork?.url, 800) ??
+            formatAppleArtwork(attr.artwork?.url, 800)
+        }
+        const inlineTracks = item?.relationships?.tracks?.data
+        if (Array.isArray(inlineTracks) && inlineTracks.length > 0) {
+          for (const tr of inlineTracks) absorbTrack(tr, fallback)
+        } else if (item?.id && albumsToExpand.length < 30) {
+          albumsToExpand.push({ id: String(item.id), fallback })
+        }
+      }
+    }
+
+    const chunkSize = 6
+    for (let i = 0; i < albumsToExpand.length; i += chunkSize) {
+      const chunk = albumsToExpand.slice(i, i + chunkSize)
+      const results = await Promise.all(
+        chunk.map((entry) =>
+          this.ampGet(
+            `/v1/me/library/albums/${encodeURIComponent(entry.id)}/tracks?limit=50&include=catalog`,
+            true
+          ).catch(() => null)
+        )
+      )
+      for (let j = 0; j < chunk.length; j++) {
+        const trackList = Array.isArray(results[j]?.data) ? results[j].data : []
+        for (const tr of trackList) {
+          absorbTrack(tr, chunk[j].fallback)
+        }
+      }
+    }
+
+    return collected
+  }
+
   async getPlaylists(): Promise<Playlist[]> {
-    const [plJson, libPreviewJson] = await Promise.all([
+    const [plJson, libPreviewJson, recentJson] = await Promise.all([
       this.ampGet('/v1/me/library/playlists?limit=100&extend=tags', true),
-      this.ampGet('/v1/me/library/songs?limit=1&include=catalog', true)
+      this.ampGet('/v1/me/library/songs?limit=1&include=catalog', true),
+      this.ampGet('/v1/me/library/recently-added?limit=1', true).catch(() => null)
     ])
     const data = Array.isArray(plJson?.data) ? plJson.data : []
     const out: Playlist[] = []
 
     // Dedicated "资料库" entry at the top of Playlists view containing all songs in the user's Apple Music Library
     const firstLibSong = Array.isArray(libPreviewJson?.data) ? libPreviewJson.data[0] : null
+    const firstRecentItem = Array.isArray(recentJson?.data) ? recentJson.data[0] : null
     const recentHead = this.recentlyAddedLibraryTracks[0] ?? null
     const libTotal = Math.max(
       Number(libPreviewJson?.meta?.total ?? (firstLibSong ? 1 : 0)),
@@ -554,6 +667,7 @@ export class AppleMusicProvider implements OnlineMusicProvider {
     )
     const firstLibCover =
       recentHead?.coverUrl ??
+      formatAppleArtwork(firstRecentItem?.attributes?.artwork?.url, 600) ??
       formatAppleArtwork(firstLibSong?.attributes?.artwork?.url, 600) ??
       formatAppleArtwork(
         firstLibSong?.relationships?.catalog?.data?.[0]?.attributes?.artwork?.url,
@@ -599,22 +713,24 @@ export class AppleMusicProvider implements OnlineMusicProvider {
 
     if (playlistId === 'am-library-songs') {
       const PAGE_SIZE = 100
-      const MAX_PAGES = 15
+      const MAX_PAGES = 25
       const allTracks: Track[] = []
       const seenKeys = new Set<string>()
       const dateByKey = new Map<string, number>()
 
-      const fetchLibraryPages = async (withDateSort: boolean): Promise<boolean> => {
+      // Fetch newest-added library items (from Apple Music app / iPhone / Mac / Web) in parallel with
+      // full paginated `/v1/me/library/songs` (noCache: true) so newly added songs ALWAYS sync immediately
+      // and appear right at the top even when Apple's library/songs endpoint returns alphabetical order!
+      const recentPromise = this.fetchRecentlyAddedLibraryTracks(localCounts).catch(() => [] as Track[])
+
+      const fetchLibraryPages = async (): Promise<void> => {
         for (let page = 0; page < MAX_PAGES; page++) {
-          const sortSuffix = withDateSort ? '&sort=-dateAdded' : ''
           const json = await this.ampGet(
-            `/v1/me/library/songs?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}&include=catalog${sortSuffix}`,
+            `/v1/me/library/songs?limit=${PAGE_SIZE}&offset=${page * PAGE_SIZE}&include=catalog`,
             true
           )
           const data = Array.isArray(json?.data) ? json.data : []
-          if (data.length === 0) {
-            return page > 0
-          }
+          if (data.length === 0) break
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           for (const raw of data as any[]) {
             const t = mapAppleTrack(raw)
@@ -638,14 +754,9 @@ export class AppleMusicProvider implements OnlineMusicProvider {
           }
           if (data.length < PAGE_SIZE || !json?.next) break
         }
-        return allTracks.length > 0
       }
 
-      // Prefer newest-added first (`sort=-dateAdded`), falling back to default library order if rejected
-      const okSorted = await fetchLibraryPages(true)
-      if (!okSorted) {
-        await fetchLibraryPages(false)
-      }
+      const [recentCloudTracks] = await Promise.all([recentPromise, fetchLibraryPages()])
 
       if (dateByKey.size >= Math.max(2, Math.floor(allTracks.length * 0.5))) {
         allTracks.sort((a, b) => {
@@ -655,35 +766,43 @@ export class AppleMusicProvider implements OnlineMusicProvider {
         })
       }
 
-      // Guarantee songs newly added during this session always appear right at the top of 「资料库」,
-      // even before Apple Music's 202 async cloud indexer finishes committing them!
-      if (this.recentlyAddedLibraryTracks.length > 0) {
-        const remoteByKey = new Map<string, Track>()
-        for (const t of allTracks) {
-          remoteByKey.set(t.id, t)
-          if (t.extra?.catalogId) remoteByKey.set(t.extra.catalogId, t)
+      // Priority order:
+      // 1. Songs hearted in Vinyl during this session (instant even before Apple 202 async job finishes)
+      // 2. Songs recently added in Apple Music cloud (`/v1/me/library/recently-added`, newest-first!)
+      // 3. Remaining full library tracks (deduped by catalogId / id / normalized title+artist)
+      const remoteByKey = new Map<string, Track>()
+      for (const t of allTracks) {
+        remoteByKey.set(t.id, t)
+        if (t.extra?.catalogId) remoteByKey.set(t.extra.catalogId, t)
+      }
+      for (const t of recentCloudTracks) {
+        if (!remoteByKey.has(t.id)) remoteByKey.set(t.id, t)
+        if (t.extra?.catalogId && !remoteByKey.has(t.extra.catalogId)) {
+          remoteByKey.set(t.extra.catalogId, t)
         }
-        const pinnedTop: Track[] = []
-        const pinnedIds = new Set<string>()
-        for (const added of this.recentlyAddedLibraryTracks) {
-          const cid = added.extra?.catalogId || (!added.id.startsWith('i.') ? added.id : '')
-          const matchedRemote = (cid && remoteByKey.get(cid)) || remoteByKey.get(added.id)
-          const item = matchedRemote
-            ? this.decorateTrackFlags({ ...matchedRemote, liked: true })
-            : this.decorateTrackFlags({ ...added, liked: true })
-          const dedupId = item.extra?.catalogId || item.id
-          if (pinnedIds.has(dedupId)) continue
-          pinnedIds.add(dedupId)
-          pinnedTop.push(item)
-        }
-        const remaining = allTracks.filter((t) => {
-          const dedupId = t.extra?.catalogId || t.id
-          return !pinnedIds.has(dedupId)
-        })
-        return [...pinnedTop, ...remaining]
       }
 
-      return allTracks
+      const merged: Track[] = []
+      const usedKeys = new Set<string>()
+      const pushUnique = (candidate: Track) => {
+        const cid = candidate.extra?.catalogId || (!candidate.id.startsWith('i.') ? candidate.id : '')
+        const matchedRemote = (cid && remoteByKey.get(cid)) || remoteByKey.get(candidate.id)
+        const item = matchedRemote
+          ? this.decorateTrackFlags({ ...matchedRemote, liked: true })
+          : this.decorateTrackFlags({ ...candidate, liked: true })
+        const primaryKey = item.extra?.catalogId || item.id
+        const metaKey = trackDedupKey(item)
+        if (usedKeys.has(primaryKey) || (metaKey && usedKeys.has(`m:${metaKey}`))) return
+        usedKeys.add(primaryKey)
+        if (metaKey) usedKeys.add(`m:${metaKey}`)
+        merged.push(item)
+      }
+
+      for (const added of this.recentlyAddedLibraryTracks) pushUnique(added)
+      for (const recent of recentCloudTracks) pushUnique(recent)
+      for (const track of allTracks) pushUnique(track)
+
+      return merged
     }
 
     // Support official catalog playlists (e.g. from Explore recommendations: `pl.xxx`)
@@ -731,11 +850,47 @@ export class AppleMusicProvider implements OnlineMusicProvider {
   }
 
   async getAlbumShelf(): Promise<AlbumShelfResult> {
-    const [albumsJson, songsJson] = await Promise.all([
-      this.ampGet('/v1/me/library/albums?limit=100&include=catalog', true),
-      this.ampGet('/v1/me/library/songs?limit=100&include=catalog', true)
+    const fetchAlbumPages = async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const out: any[] = []
+      for (let page = 0; page < 5; page++) {
+        const json = await this.ampGet(
+          `/v1/me/library/albums?limit=100&offset=${page * 100}&include=catalog`,
+          true
+        )
+        const data = Array.isArray(json?.data) ? json.data : []
+        if (data.length === 0) break
+        out.push(...data)
+        if (data.length < 100 || !json?.next) break
+      }
+      return out
+    }
+    const fetchSongPages = async () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const out: any[] = []
+      for (let page = 0; page < 5; page++) {
+        const json = await this.ampGet(
+          `/v1/me/library/songs?limit=100&offset=${page * 100}&include=catalog`,
+          true
+        )
+        const data = Array.isArray(json?.data) ? json.data : []
+        if (data.length === 0) break
+        out.push(...data)
+        if (data.length < 100 || !json?.next) break
+      }
+      return out
+    }
+    const [rawAlbums, songData, recentJson] = await Promise.all([
+      fetchAlbumPages(),
+      fetchSongPages(),
+      this.ampGet('/v1/me/library/recently-added?limit=25&include=catalog', true).catch(() => null)
     ])
-    const albumData = Array.isArray(albumsJson?.data) ? albumsJson.data : []
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const recentAlbums = (Array.isArray(recentJson?.data) ? recentJson.data : []).filter(
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (item: any) => item?.type === 'library-albums'
+    )
+    const albumData = [...recentAlbums, ...rawAlbums]
     const collectedAlbums: Album[] = albumData.map(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (al: any) => {
@@ -770,7 +925,6 @@ export class AppleMusicProvider implements OnlineMusicProvider {
       }
     )
 
-    const songData = Array.isArray(songsJson?.data) ? songsJson.data : []
     const localCounts = this.ctx.db.getPlayCountMap('apple')
 
     // Build lookup indices from collectedAlbums so library songs (which lack album relationship IDs
@@ -827,6 +981,10 @@ export class AppleMusicProvider implements OnlineMusicProvider {
       }
       return t
     })
+
+    for (const recentTrack of this.recentlyAddedLibraryTracks) {
+      libraryTracks.unshift(recentTrack)
+    }
 
     return buildRankedAlbumShelf({
       source: 'apple',
@@ -1949,5 +2107,84 @@ export class AppleMusicProvider implements OnlineMusicProvider {
    */
   async scrobblePlay(): Promise<boolean> {
     return this.isCompanionLoggedIn() || Boolean(this.getCred())
+  }
+
+  async resolveTracksByIds(trackIds: string[]): Promise<Map<string, Track>> {
+    const result = new Map<string, Track>()
+    const uniqueIds = Array.from(new Set(trackIds.map((id) => id.trim()).filter(Boolean)))
+    if (uniqueIds.length === 0) return result
+
+    const numericIds = uniqueIds.filter((id) => /^\d+$/.test(id))
+    const fetchItunesBatch = async (ids: string[], country: string): Promise<void> => {
+      for (let i = 0; i < ids.length; i += 50) {
+        const chunk = ids.slice(i, i + 50)
+        try {
+          const url = `https://itunes.apple.com/lookup?id=${encodeURIComponent(chunk.join(','))}&entity=song&country=${country}`
+          const resp = await fetch(url, { signal: AbortSignal.timeout(8000) })
+          if (!resp.ok) continue
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const json = (await resp.json()) as { results?: any[] }
+          for (const item of json.results ?? []) {
+            if (item?.wrapperType !== 'track' || !item?.trackId) continue
+            const tid = String(item.trackId)
+            if (result.has(tid)) continue
+            const artwork = String(item.artworkUrl100 ?? item.artworkUrl60 ?? '')
+              .replace(/\/\d+x\d+bb\./, '/600x600bb.')
+            const year =
+              typeof item.releaseDate === 'string' && /^\d{4}/.test(item.releaseDate)
+                ? Number(item.releaseDate.slice(0, 4))
+                : undefined
+            result.set(tid, {
+              id: tid,
+              source: 'apple',
+              title: String(item.trackName ?? '未知曲目'),
+              artist: String(item.artistName ?? '未知艺术家'),
+              albumId: String(item.collectionId ?? `apple-al-${tid}`),
+              albumTitle: String(item.collectionName ?? '未知专辑'),
+              duration: Math.round(Number(item.trackTimeMillis ?? 0) / 1000),
+              trackNo: item.trackNumber ? Number(item.trackNumber) : undefined,
+              year,
+              coverUrl: artwork || undefined,
+              extra: {
+                catalogId: tid,
+                ...(item.collectionId ? { albumCatalogId: String(item.collectionId) } : {})
+              }
+            })
+          }
+        } catch {
+          // continue
+        }
+      }
+    }
+
+    if (numericIds.length > 0) {
+      await fetchItunesBatch(numericIds, 'cn')
+      const missingNumeric = numericIds.filter((id) => !result.has(id))
+      if (missingNumeric.length > 0) {
+        await fetchItunesBatch(missingNumeric, 'us')
+      }
+    }
+
+    // Check library playlists for any remaining library-scoped IDs (e.g. i.xxx)
+    const remaining = new Set(uniqueIds.filter((id) => !result.has(id)))
+    if (remaining.size > 0 && (this.isCompanionLoggedIn() || Boolean(this.getCred()))) {
+      try {
+        const playlists = await this.getPlaylists()
+        for (const pl of playlists.slice(0, 3)) {
+          if (remaining.size === 0) break
+          const tracks = await this.getPlaylistTracks(pl.id).catch(() => [])
+          for (const t of tracks) {
+            if (remaining.has(t.id)) {
+              result.set(t.id, t)
+              remaining.delete(t.id)
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    return result
   }
 }

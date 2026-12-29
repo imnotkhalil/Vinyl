@@ -1269,11 +1269,13 @@
   position: absolute;
   width: clamp(224px, 31vh, 276px);
   height: clamp(224px, 31vh, 276px);
-  border-radius: 12px;
+  border-radius: 14px;
   overflow: hidden;
   background: #171b24;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow:
+    0 24px 60px rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
   will-change: transform, opacity;
   cursor: default;
   transition: box-shadow 0.35s ease, border-color 0.35s ease;
@@ -1289,14 +1291,15 @@
 
 .collage-conveyor-card.is-winner {
   cursor: pointer;
-  border-color: rgba(255, 255, 255, 0.42);
+  border-color: rgba(255, 255, 255, 0.48);
   box-shadow:
     0 28px 72px rgba(0, 0, 0, 0.86),
-    0 0 42px rgba(255, 255, 255, 0.14);
+    0 0 44px rgba(226, 232, 240, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.42);
 }
 
 .collage-conveyor-card.is-winner:hover {
-  border-color: rgba(255, 255, 255, 0.68);
+  border-color: rgba(255, 255, 255, 0.74);
 }
 
 .collage-roulette-footer {
@@ -1353,14 +1356,14 @@
   align-items: center;
   gap: 18px;
   padding: 10px 14px 10px 18px;
-  border-radius: 18px;
-  background: rgba(14, 17, 23, 0.86);
-  backdrop-filter: blur(30px) saturate(180%);
-  -webkit-backdrop-filter: blur(30px) saturate(180%);
-  border: 1px solid rgba(245, 211, 147, 0.36);
+  border-radius: var(--radius-md, 18px);
+  background: rgba(14, 17, 23, 0.82);
+  backdrop-filter: blur(30px) saturate(185%);
+  -webkit-backdrop-filter: blur(30px) saturate(185%);
+  border: 1px solid rgba(226, 232, 240, 0.3);
   box-shadow:
     0 22px 60px rgba(0, 0, 0, 0.68),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
   animation: pickedDockRise 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
@@ -1386,8 +1389,8 @@
   gap: 4px;
   font-size: 10px;
   font-weight: 700;
-  color: #f6d99c;
-  letter-spacing: 0.04em;
+  color: #e2e8f0;
+  letter-spacing: 0.05em;
   margin-bottom: 2px;
 }
 
@@ -1840,23 +1843,48 @@
   align-items: center;
   gap: 14px;
   padding: 9px 14px;
-  border-radius: 14px;
+  border-radius: var(--radius-sm, 12px);
   text-align: left;
   cursor: pointer;
   border: 1px solid transparent;
-  transition: background 0.18s ease, border-color 0.18s ease, transform 0.18s ease;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.vsearch-track-row:hover {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.1);
+.vsearch-track-row:hover,
+.vsearch-track-row.is-kb-focus {
+  background: rgba(255, 255, 255, 0.085);
+  border-color: rgba(255, 255, 255, 0.13);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
   transform: translateX(3px);
 }
 
+.vsearch-track-row.is-current {
+  background: rgba(var(--crystal-accent-rgb, 226, 232, 240), 0.13);
+  border-color: rgba(var(--crystal-accent-rgb, 226, 232, 240), 0.28);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
 .vsearch-track-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
-  color: rgba(255, 255, 255, 0.34);
+  color: rgba(255, 255, 255, 0.36);
+}
+
+.vsearch-sk-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 9px 14px;
+  border-radius: var(--radius-sm, 12px);
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .vsearch-track-cover {
@@ -1970,16 +1998,28 @@
   text-align: left;
   cursor: pointer;
   padding: 12px 12px 14px;
-  border-radius: 16px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  transition: background 0.22s ease, border-color 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  border-radius: var(--radius-md, 18px);
+  background: var(--crystal-surface-1, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--crystal-hairline, rgba(255, 255, 255, 0.08));
+  transition:
+    background 0.22s ease,
+    border-color 0.22s ease,
+    box-shadow 0.22s ease,
+    transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.vsearch-album-card:hover {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(255, 255, 255, 0.2);
+.vsearch-album-card:hover,
+.vsearch-album-card.is-kb-focus {
+  background: rgba(255, 255, 255, 0.095);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow:
+    0 14px 32px rgba(0, 0, 0, 0.3),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2);
   transform: translateY(-3px);
+}
+
+.vsearch-album-card.is-kb-focus .vsearch-album-vinyl-peek {
+  transform: translateX(14%) rotate(28deg);
 }
 
 .vsearch-album-sleeve-wrap {
@@ -2358,4 +2398,48 @@
   background: rgba(15, 23, 42, 0.07);
   border-color: rgba(15, 23, 42, 0.1);
   color: rgba(17, 22, 31, 0.72);
+}
+
+[data-theme='light'] .vsearch-tab-btn {
+  color: rgba(15, 23, 42, 0.62);
+}
+
+[data-theme='light'] .vsearch-tab-btn.active {
+  color: #0f172a;
+}
+
+[data-theme='light'] .vsearch-tab-hint,
+[data-theme='light'] .vsearch-track-num,
+[data-theme='light'] .vsearch-track-dur {
+  color: rgba(15, 23, 42, 0.48);
+}
+
+[data-theme='light'] .vsearch-album-pill {
+  background: rgba(15, 23, 42, 0.06);
+  color: rgba(15, 23, 42, 0.64);
+}
+
+[data-theme='light'] .vsearch-track-row:hover,
+[data-theme='light'] .vsearch-track-row.is-kb-focus {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(15, 23, 42, 0.12);
+  box-shadow:
+    0 4px 14px rgba(15, 23, 42, 0.06),
+    inset 0 1px 0 #ffffff;
+}
+
+[data-theme='light'] .vsearch-track-row.is-current {
+  background: rgba(var(--crystal-accent-rgb, 30, 41, 59), 0.09);
+  border-color: rgba(var(--crystal-accent-rgb, 30, 41, 59), 0.22);
+}
+
+[data-theme='light'] .vsearch-album-card.is-kb-focus {
+  background: #ffffff;
+  border-color: rgba(15, 23, 42, 0.18);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.09);
+}
+
+[data-theme='light'] .vsearch-sk-row {
+  background: rgba(15, 23, 42, 0.03);
+  border-color: rgba(15, 23, 42, 0.06);
 }

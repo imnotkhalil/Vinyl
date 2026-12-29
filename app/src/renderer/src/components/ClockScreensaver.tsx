@@ -67,8 +67,8 @@ const BACKDROP_OPTIONS: Array<{ id: BackdropStyle; label: string }> = [
   { id: 'prism', label: '棱镜色散' },
   { id: 'ripple', label: '静谧水波' },
   { id: 'bokeh', label: '暗房焦外' },
-  { id: 'louver', label: '长虹光栅' },
-  { id: 'vinyl_rings', label: '引力唱片轨' },
+  { id: 'obsidian_magma', label: '黑曜琉璃流脉' },
+  { id: 'ink_smoke', label: '液态水墨彩烟' },
   { id: 'ink_gold', label: '鎏金等高线' },
   { id: 'caustics', label: '深海焦散' },
   { id: 'aurora_veil', label: '极光丝幕' },
@@ -484,7 +484,7 @@ export const ClockScreensaver: React.FC<ClockScreensaverProps> = ({
       {/* Pure Minimalist Live Karaoke Lyric Strip (toggleable in customizer popover) */}
       {showLyrics && activeLine && (
         <div className="clock-depth-footer">
-          <div className="clock-depth-lyric">
+          <div key={activeIdx} className="clock-depth-lyric">
             <div className="clock-depth-lyric-main apple-lyric-main karaoke-lit">
               {activeIdx >= 0 ? (
                 renderKaraokeLine(

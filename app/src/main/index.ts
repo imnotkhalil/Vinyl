@@ -3,6 +3,7 @@ import * as electron from 'electron'
 import { app } from 'electron'
 import { installMacMenu } from './macOS'
 import { registerIpcHandlers } from './ipcHandlers'
+import { AppUpdater } from './domain/appUpdater'
 import { AppleMusicCompanion } from './providers/appleMusicCompanion'
 import { AppleMusicKitBridge } from './providers/appleMusicKitBridge'
 import {
@@ -57,6 +58,7 @@ let windowManager: WindowManager | null = null
 let windowsSmtc: WindowsSmtcService | null = null
 let appleBridge: AppleMusicKitBridge | null = null
 let appleCompanion: AppleMusicCompanion | null = null
+let appUpdater: AppUpdater | null = null
 
 app.on('second-instance', () => {
   windowManager?.showMainWindow()
@@ -112,7 +114,14 @@ app.whenReady().then(async () => {
 
   mountLocalStreamProtocol(db, cache)
   appleBridge = new AppleMusicKitBridge()
-  registerIpcHandlers({ db, cache, registry, windowManager, appleBridge, appleCompanion })
+  appUpdater = new AppUpdater()
+  appUpdater.setProgressSink((payload) => {
+    const mainWin = windowManager?.getMainWindow()
+    if (mainWin && !mainWin.isDestroyed()) {
+      mainWin.webContents.send('updater:progress', payload)
+    }
+  })
+  registerIpcHandlers({ db, cache, registry, windowManager, appleBridge, appleCompanion, appUpdater })
 
   const settings = db.getSettings()
   windowManager.createMainWindow(settings)
@@ -121,6 +130,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   windowManager?.setQuitting(true)
+  appUpdater?.dispose()
   appleCompanion?.dispose()
   appleBridge?.dispose()
   windowsSmtc?.dispose()

@@ -86,5 +86,6 @@ export class ProviderRegistry {
 
   dispose(): void {
     this.local.dispose()
+    this.qq.dispose()
   }
 }

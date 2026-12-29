@@ -1,8 +1,9 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Loader2, Play, Star } from 'lucide-react'
+import { Star } from 'lucide-react'
 import type { Album, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
+import { LiveEqualizerBars } from './LiveEqualizerBars'
 
 const MARQUEE_GAP_PX = 34
 
@@ -215,9 +216,17 @@ export const SleeveLinerNotes: React.FC<SleeveLinerNotesProps> = ({
       {/* Full Album Tracklist in Crisp 2-Column Grid */}
       <div className="liner-tracklist is-two-col">
         {loading && tracks.length <= 1 ? (
-          <div className="liner-loading">
-            <Loader2 size={16} className="spin-icon" />
-            <span>正在翻开专辑内页曲目...</span>
+          <div className="crystal-liner-skeleton" aria-busy="true" aria-label="正在加载专辑内页曲目">
+            {Array.from({ length: 8 }).map((_, i) => (
+              <div key={i} className="crystal-liner-sk-row">
+                <div className="crystal-sk" style={{ width: 16, height: 10 }} />
+                <div
+                  className="crystal-sk"
+                  style={{ flex: 1, height: 11, maxWidth: `${58 + ((i * 17) % 34)}%` }}
+                />
+                <div className="crystal-sk" style={{ width: 28, height: 10 }} />
+              </div>
+            ))}
           </div>
         ) : (
           tracks.map((t, idx) => {
@@ -241,12 +250,6 @@ export const SleeveLinerNotes: React.FC<SleeveLinerNotesProps> = ({
                       className="liner-liked-star"
                       aria-label="已喜欢"
                     />
-                  ) : isCurrent && isPlaying ? (
-                    <span className="liner-eq-bars" aria-hidden="true">
-                      <i />
-                      <i />
-                      <i />
-                    </span>
                   ) : (
                     String(idx + 1).padStart(2, '0')
                   )}
@@ -256,15 +259,7 @@ export const SleeveLinerNotes: React.FC<SleeveLinerNotesProps> = ({
                 </span>
                 <span className="liner-track-dur">
                   {isCurrent ? (
-                    isPlaying ? (
-                      <span className="liner-eq-bars" aria-hidden="true">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    ) : (
-                      <Play size={10} fill="currentColor" />
-                    )
+                    <LiveEqualizerBars playing={isPlaying} size="sm" />
                   ) : t.duration > 0 ? (
                     formatDuration(t.duration)
                   ) : (

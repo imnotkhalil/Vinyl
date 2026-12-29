@@ -74,8 +74,9 @@ async function smoke() {
   }
   await render('window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}))')
   invoke('settings')
-  await until('settings panel', () => render('document.body.innerText.includes("设置与音源管理")'))
-  assert.ok(await render('document.body.innerText.includes("@lil-finger")'), 'Missing macOS contributor')
+  await until('settings panel', () => render('document.body.innerText.includes("设置与偏好")'))
+  await render('Array.from(document.querySelectorAll("button")).find(b => b.innerText.trim() === "关于")?.click()')
+  await until('about tab', () => render('document.body.innerText.includes("@lil-finger")'))
   await render('window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}))')
   invoke('import-folder')
   await until('local shelf', () => render('!!document.querySelector(".cf-center-play")'))

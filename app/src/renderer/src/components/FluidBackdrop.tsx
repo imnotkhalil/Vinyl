@@ -14,8 +14,8 @@ const STYLE_TO_INDEX: Record<BackdropStyle, number> = {
   prism: 1,
   ripple: 2,
   bokeh: 3,
-  louver: 4,
-  vinyl_rings: 5,
+  obsidian_magma: 4,
+  ink_smoke: 5,
   ink_gold: 6,
   caustics: 7,
   aurora_veil: 8,
@@ -23,8 +23,8 @@ const STYLE_TO_INDEX: Record<BackdropStyle, number> = {
 }
 
 const CRISP_MODES = new Set<BackdropStyle>([
-  'louver',
-  'vinyl_rings',
+  'obsidian_magma',
+  'ink_smoke',
   'ink_gold',
   'caustics',
   'aurora_veil',
@@ -49,7 +49,7 @@ void main() {
 
 // Multi-Mode Optical Shader
 // Soft (blur 18px): 0 Liquid | 1 Soft Prism | 2 Tranquil Ripple | 3 Cinema Bokeh
-// Crisp Architectural/Luxury (blur 0, HD): 4 Fluted Glass Louver | 5 Anisotropic Vinyl Grooves | 6 Kintsugi Ink & Gold | 7 Abyssal Optical Caustics | 8 Nordic Aurora Veil | 9 Monumental Eclipse Halo
+// Crisp HD (blur 0): 4 Obsidian Magma Glow | 5 Fluid Ink Smoke | 6 Kintsugi Ink & Gold | 7 Abyssal Caustics | 8 Nordic Aurora Veil | 9 Eclipse Halo
 const FRAG_SHADER = `
 precision highp float;
 varying vec2 vUv;
@@ -231,86 +231,118 @@ vec3 renderBokeh(vec2 uv, float aspect) {
   return col;
 }
 
-// Mode 4: Architectural Fluted Glass (长虹光栅) — 3D vertical reeded glass refracting slow album color ribbons
-vec3 renderLouver(vec2 uv, float aspect) {
-  float t = uTime * 0.16;
-  float ribCount = 26.0;
-  float xScaled = uv.x * ribCount;
-  float ribIdx = floor(xScaled);
-  float ribU = fract(xScaled) * 2.0 - 1.0; // -1..1 across each cylindrical flute
+// Mode 4: Obsidian Magma Glow (黑曜琉璃流脉) — dark volcanic glass plates over churning luminous crystal veins
+float magmaField(vec2 p, float t) {
+  vec2 warp = vec2(
+    fbm(p * 1.15 + vec2(t * 0.32, -t * 0.24)),
+    fbm(p * 1.15 + vec2(-t * 0.26 + 4.8, t * 0.28 + 1.4))
+  );
+  float n1 = fbm(p * 1.55 + warp * 0.85 + vec2(t * 0.14, t * 0.10));
+  float n2 = fbm(p * 2.65 - warp * 0.55 + vec2(-t * 0.18, t * 0.16));
+  return abs(n1 * 0.72 + n2 * 0.38);
+}
 
-  // Cylindrical lens optical refraction + slight chromatic shift
-  float lensBend = ribU * (1.0 - ribU * ribU * 0.55);
-  vec2 pBase = (uv - 0.5) * vec2(aspect, 1.0);
-  vec2 pRef = pBase + vec2(lensBend * 0.085, lensBend * 0.018);
+vec3 renderObsidianMagma(vec2 uv, float aspect) {
+  float t = uTime * 0.56;
+  vec2 p = (uv - 0.5) * vec2(aspect, 1.0) * 1.42;
 
-  // Rich slow-flowing studio color backdrop viewed through the fluted glass
-  float w1 = fbm(pRef * 1.15 + vec2(t * 0.24, -t * 0.14));
-  float w2 = fbm(pRef * 1.55 + vec2(-t * 0.18 + 3.4, t * 0.20 + w1 * 0.8));
-  float sweep = exp(-pow((pRef.x * 0.82 - pRef.y * 0.56 - sin(t * 0.42) * 0.52) * 2.2, 2.0));
+  float eps = 0.01;
+  float v = magmaField(p, t);
+  float vx = magmaField(p + vec2(eps, 0.0), t);
+  float vy = magmaField(p + vec2(0.0, eps), t);
 
-  vec3 behind = mix(uC3 * 0.34, uC1 * 0.62, smoothstep(-0.55, 0.55, w1));
-  behind = mix(behind, uC0 * 0.88, smoothstep(-0.35, 0.65, w2) * 0.72);
-  behind = mix(behind, mix(uC2, uC4, 0.55), sweep * (0.48 + uMid * 0.16 + uBass * 0.10));
+  // Sharp glowing fissure network where field approaches zero
+  float fissure = exp(-v * 14.5);
+  float magmaCore = pow(exp(-v * 24.0), 1.35);
+  float subsurface = exp(-v * 4.4);
 
-  // Subtle horizontal color chroma shift at flute shoulders
-  float shoulder = smoothstep(0.35, 0.96, abs(ribU));
-  vec3 chromaEdge = mix(uC0, uC4, 0.5 + 0.5 * sin(ribIdx * 0.35 + t * 0.8));
-  behind = mix(behind, chromaEdge * 0.92, shoulder * 0.18);
+  // Flowing thermal wave pulsing along the veins
+  float flowPulse = 0.65 + 0.35 * sin(p.x * 3.2 - p.y * 2.6 + fbm(p * 2.0 + t * 0.4) * 5.0 - t * 2.1);
 
-  // Physical cylindrical shading: soft recessed seam + sleek glass shoulder specular
-  float grooveAO = smoothstep(0.0, 0.13, 1.0 - abs(ribU));
-  float leftSpec = exp(-pow((ribU + 0.66) * 5.6, 2.0)) * (0.20 + sweep * 0.26 + uTreble * 0.08);
-  float rightRim = exp(-pow((ribU - 0.82) * 8.5, 2.0)) * (0.09 + sweep * 0.12);
-  float ribCurvature = 0.84 + 0.18 * sqrt(max(0.0, 1.0 - ribU * ribU * 0.75));
+  // Deep glossy obsidian volcanic crust with subtle normal sheen
+  vec3 plateN = normalize(vec3((v - vx) * 18.0, (v - vy) * 18.0, 1.0));
+  float crustSpec = pow(max(dot(plateN, normalize(vec3(0.4, 0.5, 0.85))), 0.0), 18.0);
+  vec3 obsidian = mix(vec3(0.022, 0.024, 0.032), uC3 * 0.16, 0.52);
+  obsidian += mix(vec3(0.18, 0.21, 0.28), uC1 * 0.35, 0.45) * crustSpec * smoothstep(0.06, 0.35, v);
 
-  vec3 col = behind * ribCurvature * (0.58 + 0.42 * grooveAO);
-  col += mix(vec3(0.96, 0.97, 1.0), uC4, 0.36) * (leftSpec + rightRim);
+  vec3 deepGlow = mix(uC1, uC0, 0.65);
+  vec3 moltenMid = mix(uC0, uC2, 0.55);
+  vec3 moltenHot = mix(uC4, vec3(1.0, 0.96, 0.92), 0.58);
+
+  vec3 col = obsidian;
+  col += deepGlow * subsurface * (0.34 + uBass * 0.18);
+  col += moltenMid * fissure * flowPulse * (0.95 + uMid * 0.26);
+  col += moltenHot * magmaCore * (0.85 + flowPulse * 0.42 + uBeat * 0.22);
+
   return col;
 }
 
-// Mode 5: Anisotropic Turntable Grooves (引力唱片轨) — macro brushed-metal vinyl platter with sweeping studio light cones
-vec3 renderVinylRings(vec2 uv, float aspect) {
-  float t = uTime * 0.18;
-  vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
-  vec2 axis = vec2(0.16 * aspect, -0.04);
-  vec2 d = p - axis;
-  float r = length(d);
-  float ang = atan(d.y, d.x);
+// Mode 5: Fluid Ink Smoke (液态水墨彩烟) — Apple wallpaper-grade high-contrast billowing fluid ink & pigmented silk smoke
+float inkSmokeDensity(vec2 p, float t, out vec2 qOut, out vec2 rOut) {
+  // Stage 1: broad slow advection currents
+  vec2 q = vec2(
+    fbm(p * 1.15 + vec2(t * 0.24, -t * 0.18)),
+    fbm(p * 1.15 + vec2(-t * 0.21 + 5.2, t * 0.23 + 1.3))
+  );
+  // Stage 2: curling vortex shear (creates realistic silk-ribbon ink tendrils & folding smoke)
+  vec2 swirl = vec2(-q.y, q.x) * (1.15 + uBass * 0.22);
+  vec2 r = vec2(
+    fbm(p * 1.68 + q * 1.45 + swirl * 0.55 + vec2(t * 0.32 + 1.7, -t * 0.26 + 9.2)),
+    fbm(p * 1.68 + q * 1.45 - swirl * 0.48 + vec2(-t * 0.28 + 8.3, t * 0.31 + 2.8))
+  );
+  qOut = q;
+  rOut = r;
+  // Stage 3: fine velvety pigment wisps folded into deep ink
+  return fbm(p * 1.52 + r * 1.85 + vec2(t * 0.16, -t * 0.14));
+}
 
-  // Deep obsidian anodized platter tinted subtly by album shadows
-  vec3 platter = mix(uC3 * 0.20, uC1 * 0.34, smoothstep(0.05, 1.15, r));
-  platter = mix(platter, vec3(0.045, 0.05, 0.065), 0.42);
+vec3 renderInkSmoke(vec2 uv, float aspect) {
+  float t = uTime * 0.54;
+  vec2 p = (uv - 0.5) * vec2(aspect, 1.0) * 1.38;
 
-  // Real vinyl track bands (alternating dense micro-grooves & smooth track-gap lead-ins)
-  float bandMod = smoothstep(0.12, 0.24, abs(fract(r * 5.2 + 0.15) - 0.5));
-  float microGroove = 0.5 + 0.5 * sin(r * 195.0 + sin(r * 11.0 - t * 0.25) * 1.2);
-  float macroGroove = 0.5 + 0.5 * sin(r * 46.0 - t * 0.35);
-  float grooveTex = mix(0.32, 0.65 + 0.35 * microGroove, bandMod) * (0.82 + 0.18 * macroGroove);
+  vec2 q;
+  vec2 r;
+  float f = inkSmokeDensity(p, t, q, r);
 
-  // Signature counter-rotating anisotropic brushed-metal bow-tie sheen cones
-  float coneA = pow(abs(cos(ang - 0.58 - sin(t * 0.36) * 0.28)), 5.0);
-  float coneB = pow(abs(cos(ang + 0.92 + cos(t * 0.28) * 0.22)), 7.5);
-  float radialFade = smoothstep(0.04, 0.22, r) * exp(-r * 0.68);
+  // Finite-difference curl edge for crisp luminous pigment boundaries (silk ink veil effect)
+  vec2 qx;
+  vec2 rx;
+  vec2 qy;
+  vec2 ry;
+  float eps = 0.011;
+  float fx = inkSmokeDensity(p + vec2(eps, 0.0), t, qx, rx);
+  float fy = inkSmokeDensity(p + vec2(0.0, eps), t, qy, ry);
+  vec2 grad = vec2(fx - f, fy - f) / eps;
+  float edge = smoothstep(0.45, 2.85, length(grad));
 
-  vec3 sheenA = mix(uC0, uC4, 0.52) * coneA * (0.58 + uMid * 0.18 + uBass * 0.12);
-  vec3 sheenB = mix(uC2, vec3(0.96, 0.88, 0.74), 0.42) * coneB * (0.34 + uTreble * 0.14);
+  // Deep velvety charcoal-obsidian ink well (high contrast backdrop so pigmented plumes pop luxuriously)
+  vec3 deepInk = mix(vec3(0.018, 0.020, 0.028), uC3 * 0.14, 0.52);
 
-  vec3 col = platter + (sheenA + sheenB) * grooveTex * radialFade;
+  // Multi-layered billowing pigmented plumes drawn directly from the album palette
+  float plumeA = smoothstep(-0.22, 0.62, f);
+  float plumeB = smoothstep(-0.18, 0.72, length(r) - 0.32);
+  float wispFold = smoothstep(0.08, 0.76, q.x * 0.55 - r.y * 0.65 + 0.35);
+  float silkCrest = smoothstep(0.28, 0.86, f * 0.7 + length(q) * 0.52) * edge;
 
-  // 3 sculptural luminous harmonic orbital rings gently pulsing with low-end energy
-  float breath = uBass * 0.016 + uBeat * 0.009;
-  float orb1 = exp(-pow((r - (0.34 + breath)) * 130.0, 2.0));
-  float orb2 = exp(-pow((r - (0.58 - breath * 0.6)) * 115.0, 2.0));
-  float orb3 = exp(-pow((r - (0.82 + breath * 0.4)) * 105.0, 2.0));
-  float arcMask1 = 0.35 + 0.65 * smoothstep(-0.2, 0.85, cos(ang - t * 0.55));
-  float arcMask2 = 0.30 + 0.70 * smoothstep(-0.2, 0.85, cos(ang + t * 0.40 + 2.1));
+  vec3 col = deepInk;
+  col = mix(col, uC1 * 0.62, plumeA * 0.74);
+  col = mix(col, uC0 * 0.94, plumeB * (0.48 + plumeA * 0.42));
+  col = mix(col, uC2 * 0.98, wispFold * plumeA * (0.58 + uMid * 0.18));
 
-  vec3 ringGold = mix(vec3(0.95, 0.83, 0.60), uC4, 0.45);
-  col += ringGold * (orb1 * arcMask1 * 0.52 + orb2 * arcMask2 * 0.38 + orb3 * 0.22);
+  // Velvety dark ink ribbons cutting back through the smoke for dramatic depth & dimensionality
+  float darkCut = smoothstep(0.18, -0.42, f + r.x * 0.35);
+  col = mix(col, deepInk * 0.85, darkCut * 0.68);
 
-  // Soft brushed spindle glow at platter center
-  col += mix(uC0, uC4, 0.6) * exp(-r * 7.5) * (0.24 + uBass * 0.10);
+  // Luminous translucent pigment rim-light along curling smoke folds
+  vec3 rimTint = mix(uC4, vec3(0.96, 0.97, 1.0), 0.36);
+  float pe = plumeA * edge;
+  col += mix(uC0, rimTint, 0.62) * silkCrest * (0.56 + uTreble * 0.18 + uBeat * 0.14);
+  col += rimTint * (pe * pe) * (0.28 + uMid * 0.12);
+
+  // Subtle 70mm fine matte grain to preserve silky smooth dark transitions
+  float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+  col += grain * 0.018;
+
   return col;
 }
 
@@ -589,9 +621,9 @@ void main() {
   } else if (uMode < 3.5) {
     col = renderBokeh(uv, aspect);
   } else if (uMode < 4.5) {
-    col = renderLouver(uv, aspect);
+    col = renderObsidianMagma(uv, aspect);
   } else if (uMode < 5.5) {
-    col = renderVinylRings(uv, aspect);
+    col = renderInkSmoke(uv, aspect);
   } else if (uMode < 6.5) {
     col = renderInkGold(uv, aspect);
   } else if (uMode < 7.5) {

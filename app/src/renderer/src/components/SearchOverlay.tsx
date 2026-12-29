@@ -4,6 +4,7 @@ import type { MusicSource, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDuration } from '../utils/formatTime'
 import { CoverArt } from './CoverArt'
+import { LiveEqualizerBars } from './LiveEqualizerBars'
 
 function splitSearchArtists(
   artistText: string,
@@ -62,6 +63,8 @@ export const SearchOverlay: React.FC = () => {
   const searchResult = useAppStore((s) => s.searchResult)
   const searchLoading = useAppStore((s) => s.searchLoading)
   const palette = useAppStore((s) => s.playerPalette)
+  const currentTrack = useAppStore((s) => s.currentTrack)
+  const isPlaying = useAppStore((s) => s.isPlaying)
 
   const runSearch = useAppStore((s) => s.runSearch)
   const openAlbum = useAppStore((s) => s.openAlbum)
@@ -72,37 +75,91 @@ export const SearchOverlay: React.FC = () => {
 
   const [input, setInput] = useState(searchKeyword)
   const [tab, setTab] = useState<SearchTab>('tracks')
+  const [activeIdx, setActiveIdx] = useState<number>(-1)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const itemRefs = useRef<Array<HTMLDivElement | null>>([])
+
+  const tracks = searchResult?.tracks ?? []
+  const albums = searchResult?.albums ?? []
 
   useEffect(() => {
     setInput(searchKeyword)
   }, [searchKeyword])
 
   useEffect(() => {
+    setActiveIdx(-1)
+    itemRefs.current = []
+  }, [tab, searchResult, activeSource])
+
+  useEffect(() => {
     inputRef.current?.focus({ preventScroll: true })
   }, [activeSource])
 
-  // Keyboard Tab shortcut to smoothly cycle between Tracks & Albums (only while Search is top-most)
+  // Spotlight keyboard navigation: Tab cycles panes, ↑/↓ selects result, Enter opens/plays
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (useAppStore.getState().activeView !== 'search') return
       if (e.key === 'Tab' && !e.ctrlKey && !e.altKey) {
         e.preventDefault()
         setTab((cur) => (cur === 'tracks' ? 'albums' : 'tracks'))
+        return
+      }
+      if (searchLoading || !searchResult) return
+      const count = tab === 'tracks' ? tracks.length : albums.length
+      if (count === 0) return
+
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setActiveIdx((prev) => {
+          const next = prev < 0 ? 0 : (prev + 1) % count
+          requestAnimationFrame(() =>
+            itemRefs.current[next]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+          )
+          return next
+        })
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setActiveIdx((prev) => {
+          const next = prev <= 0 ? count - 1 : prev - 1
+          requestAnimationFrame(() =>
+            itemRefs.current[next]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+          )
+          return next
+        })
+        return
+      }
+      if (e.key === 'Enter' && activeIdx >= 0 && activeIdx < count) {
+        e.preventDefault()
+        if (tab === 'tracks') {
+          void playTrackList(tracks, activeIdx, detailAutoOpenPlayer)
+        } else {
+          void openAlbum(albums[activeIdx])
+        }
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [
+    activeIdx,
+    albums,
+    detailAutoOpenPlayer,
+    openAlbum,
+    playTrackList,
+    searchLoading,
+    searchResult,
+    tab,
+    tracks
+  ])
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!input.trim()) return
+    setActiveIdx(-1)
     void runSearch(input.trim())
   }
 
-  const tracks = searchResult?.tracks ?? []
-  const albums = searchResult?.albums ?? []
   const tabIndex = tab === 'tracks' ? 0 : 1
 
   const counts: Record<SearchTab, number> = {
@@ -132,7 +189,10 @@ export const SearchOverlay: React.FC = () => {
           <input
             ref={inputRef}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              setInput(e.target.value)
+              setActiveIdx(-1)
+            }}
             placeholder={`在 ${SOURCE_LABELS[activeSource]} 探索单曲与黑胶专辑...`}
             className="vsearch-input"
             aria-label="搜索关键词"
@@ -188,24 +248,44 @@ export const SearchOverlay: React.FC = () => {
               )
             })}
           </div>
-          <span className="vsearch-tab-hint">按 Tab 键切换分类</span>
+          <span className="vsearch-tab-hint">↑↓ 选择 · Enter 播放 · Tab 切换</span>
         </div>
 
-        {/* 3-Pane Smooth Sliding Results Stage */}
+        {/* 2-Pane Smooth Sliding Results Stage */}
         <div className="vsearch-stage">
           {searchLoading ? (
-            <div className="vsearch-skeleton-wrap">
-              <div className="vsearch-loading-badge">
-                <Disc3 size={18} className="dock-mini-cover spinning" />
-                <span>正在检索 {SOURCE_LABELS[activeSource]} 曲库...</span>
-              </div>
-              {Array.from({ length: 6 }).map((_, i) => (
-                <div
-                  key={i}
-                  className="vsearch-skeleton-row"
-                  style={{ animationDelay: `${i * 75}ms` }}
-                />
-              ))}
+            <div className="vsearch-skeleton-wrap" aria-busy="true" aria-label="正在检索曲库">
+              {tab === 'albums' ? (
+                <div className="cw-skeleton-grid">
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <div key={i} className="cw-skeleton-card">
+                      <div className="crystal-sk cw-skeleton-cover" />
+                      <div className="crystal-sk" style={{ width: '74%', height: 12 }} />
+                      <div className="crystal-sk" style={{ width: '48%', height: 10 }} />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="crystal-sk-rows">
+                  {Array.from({ length: 7 }).map((_, i) => (
+                    <div key={i} className="vsearch-sk-row">
+                      <div className="crystal-sk" style={{ width: 20, height: 11 }} />
+                      <div className="crystal-sk crystal-sk-thumb" />
+                      <div className="crystal-sk-row-lines">
+                        <div
+                          className="crystal-sk"
+                          style={{ width: `${46 + ((i * 15) % 36)}%`, height: 13 }}
+                        />
+                        <div
+                          className="crystal-sk"
+                          style={{ width: `${28 + ((i * 11) % 28)}%`, height: 10 }}
+                        />
+                      </div>
+                      <div className="crystal-sk" style={{ width: 34, height: 11 }} />
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ) : !searchResult ? (
             <div className="vsearch-idle-state">
@@ -229,12 +309,21 @@ export const SearchOverlay: React.FC = () => {
                     <div className="vsearch-track-list">
                       {tracks.map((track, idx) => {
                         const trackArtists = getTrackArtists(track)
+                        const isCurrent =
+                          currentTrack?.id === track.id && currentTrack?.source === track.source
+                        const isFocused = tab === 'tracks' && idx === activeIdx
                         return (
                           <div
                             key={`${track.id}-${idx}`}
+                            ref={(el) => {
+                              if (tab === 'tracks') itemRefs.current[idx] = el
+                            }}
                             role="button"
                             tabIndex={0}
-                            className="vsearch-track-row"
+                            className={`vsearch-track-row ${isCurrent ? 'is-current' : ''} ${
+                              isFocused ? 'is-kb-focus' : ''
+                            }`}
+                            onMouseEnter={() => setActiveIdx(idx)}
                             onClick={() => void playTrackList(tracks, idx, detailAutoOpenPlayer)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
@@ -244,7 +333,11 @@ export const SearchOverlay: React.FC = () => {
                             }}
                           >
                             <span className="vsearch-track-num">
-                              {String(idx + 1).padStart(2, '0')}
+                              {isCurrent ? (
+                                <LiveEqualizerBars playing={isPlaying} size="sm" />
+                              ) : (
+                                String(idx + 1).padStart(2, '0')
+                              )}
                             </span>
                             <div className="vsearch-track-cover">
                               <CoverArt src={track.coverUrl} alt={track.title} thumb />
@@ -302,12 +395,17 @@ export const SearchOverlay: React.FC = () => {
                     <div className="vsearch-album-grid">
                       {albums.map((album, idx) => {
                         const albumArtists = splitSearchArtists(album.artist)
+                        const isFocused = tab === 'albums' && idx === activeIdx
                         return (
                           <div
                             key={`${album.id}-${idx}`}
+                            ref={(el) => {
+                              if (tab === 'albums') itemRefs.current[idx] = el
+                            }}
                             role="button"
                             tabIndex={0}
-                            className="vsearch-album-card"
+                            className={`vsearch-album-card ${isFocused ? 'is-kb-focus' : ''}`}
+                            onMouseEnter={() => setActiveIdx(idx)}
                             onClick={() => void openAlbum(album)}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {

@@ -582,6 +582,12 @@ const VinylDiscInner: React.FC<VinylDiscProps> = ({
           }}
         />
 
+        {/* Dynamic Dual-Angle Breathing Groove Shimmer (subtly glides while spinning) */}
+        <div
+          className={`vinyl-dynamic-sheen ${isPlaying ? 'is-playing' : ''}`}
+          aria-hidden="true"
+        />
+
         {/* Stationary Layer 2: Razor-Sharp Grazing Specular Glint + Micro Diffraction */}
         <div
           style={{

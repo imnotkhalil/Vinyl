@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ChevronsLeft,
   Crosshair,
@@ -133,6 +134,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   // ---- Dual-State Hover Pill (ONLY inside VinylPlayer; progress pill NEVER auto-hides!) ----
   const [playerExpanded, setPlayerExpanded] = useState(false)
   const [scrubRatio, setScrubRatio] = useState<number | null>(null)
+  const [hoverTip, setHoverTip] = useState<{ x: number; y: number; sec: number } | null>(null)
   const scrubRatioRef = useRef<number | null>(null)
   const collapseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const progressBarRef = useRef<HTMLDivElement | null>(null)
@@ -140,6 +142,10 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
   const effectiveDuration = duration > 0 ? duration : currentTrack?.duration ?? 0
 
   const isExpanded = isPlayerView && (pinPlayerDockExpanded || playerExpanded)
+
+  useEffect(() => {
+    setHoverTip(null)
+  }, [isPlayerView, isCollageView, currentTrack?.id])
 
   useEffect(() => {
     if (!isPlayerView) {
@@ -179,6 +185,24 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
     return Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
   }
 
+  const updateHoverTip = (clientX: number, ratioOverride?: number) => {
+    const bar = progressBarRef.current
+    if (!bar || effectiveDuration <= 0 || !currentTrack) {
+      setHoverTip(null)
+      return
+    }
+    const rect = bar.getBoundingClientRect()
+    const ratio =
+      ratioOverride ?? Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)))
+    const rawX = rect.left + ratio * rect.width
+    const clampedX = Math.max(36, Math.min(window.innerWidth - 36, rawX))
+    setHoverTip({
+      x: clampedX,
+      y: rect.top - 10,
+      sec: ratio * effectiveDuration
+    })
+  }
+
   const handleProgressDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (effectiveDuration <= 0) return
     e.stopPropagation()
@@ -186,13 +210,22 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
     const nextRatio = ratioFromPointer(e.clientX)
     scrubRatioRef.current = nextRatio
     setScrubRatio(nextRatio)
+    updateHoverTip(e.clientX, nextRatio)
   }
 
   const handleProgressMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+    if (effectiveDuration <= 0 || !currentTrack) return
     const nextRatio = ratioFromPointer(e.clientX)
-    scrubRatioRef.current = nextRatio
-    setScrubRatio(nextRatio)
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      scrubRatioRef.current = nextRatio
+      setScrubRatio(nextRatio)
+    }
+    updateHoverTip(e.clientX, nextRatio)
+  }
+
+  const handleProgressLeave = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) return
+    setHoverTip(null)
   }
 
   const handleProgressUp = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -203,6 +236,18 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
     const finalRatio = scrubRatioRef.current ?? (hadCapture ? ratioFromPointer(e.clientX) : null)
     scrubRatioRef.current = null
     setScrubRatio(null)
+    const bar = progressBarRef.current
+    if (bar) {
+      const rect = bar.getBoundingClientRect()
+      const stillOver =
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top - 8 &&
+        e.clientY <= rect.bottom + 8
+      if (!stillOver) setHoverTip(null)
+    } else {
+      setHoverTip(null)
+    }
     if (finalRatio !== null && effectiveDuration > 0) {
       seekTo(finalRatio * effectiveDuration)
     }
@@ -217,6 +262,20 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
         ? Math.max(0, Math.min(1, currentTime / effectiveDuration))
         : 0
   const displayedTime = scrubRatio !== null ? scrubRatio * effectiveDuration : currentTime
+
+  const scrubTooltipNode =
+    hoverTip && currentTrack && effectiveDuration > 0
+      ? createPortal(
+          <div
+            className={`dock-scrub-tooltip ${scrubRatio !== null ? 'is-scrubbing' : ''}`}
+            style={{ left: hoverTip.x, top: hoverTip.y }}
+            aria-hidden="true"
+          >
+            {formatDuration(hoverTip.sec)}
+          </div>,
+          document.body
+        )
+      : null
 
   // ---- Morphing Dual Pill on VinylPlayer (Always visible progress bar, fixed Prev/Next, marquee title, no volume) ----
   if (isPlayerView) {
@@ -364,9 +423,10 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
                 className="morph-progress-track"
                 onPointerDown={handleProgressDown}
                 onPointerMove={handleProgressMove}
+                onPointerLeave={handleProgressLeave}
                 onPointerUp={handleProgressUp}
                 onPointerCancel={handleProgressUp}
-                title="点击或拖动调节进度"
+                aria-label="拖动或点击调节播放进度"
               >
                 <div
                   className="morph-progress-fill"
@@ -388,6 +448,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
             </button>
           </div>
         </div>
+        {scrubTooltipNode}
       </div>
     )
   }
@@ -503,11 +564,12 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
         }`}
         onPointerDown={handleProgressDown}
         onPointerMove={handleProgressMove}
+        onPointerLeave={handleProgressLeave}
         onPointerUp={handleProgressUp}
         onPointerCancel={handleProgressUp}
-        title={
+        aria-label={
           currentTrack && effectiveDuration > 0
-            ? `${formatDuration(displayedTime)} / ${formatDuration(effectiveDuration)}（点击或拖动调节进度）`
+            ? `${formatDuration(displayedTime)} / ${formatDuration(effectiveDuration)} 调节播放进度`
             : '播放进度'
         }
       >
@@ -525,6 +587,7 @@ export const FloatingDock: React.FC<FloatingDockProps> = ({
           )}
         </div>
       </div>
+      {scrubTooltipNode}
     </aside>
   )
 }

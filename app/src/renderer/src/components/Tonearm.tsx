@@ -102,16 +102,20 @@ export const Tonearm: React.FC<TonearmProps> = ({
             position: 'absolute',
             right: '70%',
             top: '56%',
-            padding: '6px 14px',
+            padding: '5px 13px',
             borderRadius: 999,
-            background: 'rgba(14, 18, 24, 0.84)',
-            border: '1px solid rgba(255,255,255,0.18)',
-            backdropFilter: 'blur(12px)',
-            fontSize: 13,
+            background: 'rgba(14, 18, 26, 0.86)',
+            border: '1px solid rgba(255,255,255,0.24)',
+            backdropFilter: 'blur(18px) saturate(180%)',
+            WebkitBackdropFilter: 'blur(18px) saturate(180%)',
+            fontSize: 12.5,
+            fontWeight: 600,
             fontVariantNumeric: 'tabular-nums',
-            color: '#fff',
+            fontFeatureSettings: "'tnum' 1, 'cv02', 'cv03', 'cv04', 'cv11'",
+            color: '#f8fafc',
             whiteSpace: 'nowrap',
-            boxShadow: '0 8px 20px rgba(0,0,0,0.35)'
+            boxShadow:
+              '0 10px 26px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.34)'
           }}
         >
           {formatDuration(dragProgress * duration)} / {formatDuration(duration)}
@@ -131,18 +135,19 @@ export const Tonearm: React.FC<TonearmProps> = ({
       >
         <svg viewBox="0 0 100 100" width="100%" height="100%" style={{ overflow: 'visible' }}>
           <defs>
-            <radialGradient id="plinthMetal" cx="35%" cy="30%" r="70%">
-              <stop offset="0%" stopColor="#77808d" />
-              <stop offset="52%" stopColor="#2c323b" />
-              <stop offset="100%" stopColor="#12151a" />
+            <radialGradient id="plinthMetal" cx="34%" cy="28%" r="72%">
+              <stop offset="0%" stopColor="#94a3b8" />
+              <stop offset="46%" stopColor="#333c48" />
+              <stop offset="86%" stopColor="#161a22" />
+              <stop offset="100%" stopColor="#0d1016" />
             </radialGradient>
             <linearGradient id="bezelRing" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="rgba(255,255,255,0.45)" />
-              <stop offset="50%" stopColor="rgba(140,150,164,0.22)" />
-              <stop offset="100%" stopColor="rgba(0,0,0,0.65)" />
+              <stop offset="0%" stopColor="rgba(248,250,252,0.72)" />
+              <stop offset="45%" stopColor="rgba(148,163,184,0.28)" />
+              <stop offset="100%" stopColor="rgba(0,0,0,0.72)" />
             </linearGradient>
           </defs>
-          {/* Base mounting plate shadow + brushed aluminum housing */}
+          {/* Base mounting plate shadow + brushed titanium housing */}
           <circle
             cx="50"
             cy="50"
@@ -150,21 +155,29 @@ export const Tonearm: React.FC<TonearmProps> = ({
             fill="url(#plinthMetal)"
             stroke="url(#bezelRing)"
             strokeWidth="2.2"
-            style={{ filter: 'drop-shadow(0 10px 18px rgba(0,0,0,0.52))' }}
+            style={{ filter: 'drop-shadow(0 12px 22px rgba(0,0,0,0.56))' }}
           />
           <circle
             cx="50"
             cy="50"
             r="36"
             fill="none"
-            stroke="rgba(255,255,255,0.14)"
+            stroke="rgba(241,245,249,0.2)"
             strokeWidth="1"
           />
+          <circle
+            cx="50"
+            cy="50"
+            r="42.5"
+            fill="none"
+            stroke="rgba(255,255,255,0.08)"
+            strokeWidth="0.7"
+          />
           {/* Machined mounting screws */}
-          <circle cx="24" cy="24" r="2.2" fill="#9da6b3" opacity="0.65" />
-          <circle cx="76" cy="24" r="2.2" fill="#9da6b3" opacity="0.65" />
-          <circle cx="24" cy="76" r="2.2" fill="#9da6b3" opacity="0.65" />
-          <circle cx="76" cy="76" r="2.2" fill="#9da6b3" opacity="0.65" />
+          <circle cx="24" cy="24" r="2.2" fill="#cbd5e1" opacity="0.74" />
+          <circle cx="76" cy="24" r="2.2" fill="#cbd5e1" opacity="0.74" />
+          <circle cx="24" cy="76" r="2.2" fill="#cbd5e1" opacity="0.74" />
+          <circle cx="76" cy="76" r="2.2" fill="#cbd5e1" opacity="0.74" />
 
           {/* Precision Anti-Skate Calibration Dial */}
           <g transform="translate(86, 62)">
@@ -172,12 +185,12 @@ export const Tonearm: React.FC<TonearmProps> = ({
               cx="0"
               cy="0"
               r="11"
-              fill="#1c2128"
-              stroke="rgba(255,255,255,0.28)"
+              fill="#191e27"
+              stroke="rgba(241,245,249,0.34)"
               strokeWidth="1.2"
             />
-            <circle cx="0" cy="0" r="7.2" fill="#2c333e" stroke="rgba(255,255,255,0.2)" strokeWidth="0.7" />
-            <line x1="0" y1="-6.5" x2="0" y2="-2" stroke="#f0c36d" strokeWidth="1.5" strokeLinecap="round" />
+            <circle cx="0" cy="0" r="7.2" fill="#2c3543" stroke="rgba(255,255,255,0.22)" strokeWidth="0.7" />
+            <line x1="0" y1="-6.5" x2="0" y2="-2" stroke="#e2e8f0" strokeWidth="1.5" strokeLinecap="round" />
           </g>
         </svg>
       </div>
@@ -216,32 +229,32 @@ export const Tonearm: React.FC<TonearmProps> = ({
         >
           <defs>
             <linearGradient id="armTitanium" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#5c636e" />
-              <stop offset="28%" stopColor="#eef2f7" />
-              <stop offset="56%" stopColor="#b4bcc7" />
-              <stop offset="84%" stopColor="#69717d" />
-              <stop offset="100%" stopColor="#3c424b" />
+              <stop offset="0%" stopColor="#4c5563" />
+              <stop offset="26%" stopColor="#f8fafc" />
+              <stop offset="52%" stopColor="#cbd5e1" />
+              <stop offset="80%" stopColor="#707b8c" />
+              <stop offset="100%" stopColor="#323944" />
             </linearGradient>
             <linearGradient id="counterWeightGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#1c2026" />
-              <stop offset="32%" stopColor="#4c535f" />
-              <stop offset="68%" stopColor="#262b33" />
-              <stop offset="100%" stopColor="#101318" />
+              <stop offset="0%" stopColor="#171b22" />
+              <stop offset="32%" stopColor="#525c6b" />
+              <stop offset="68%" stopColor="#262d37" />
+              <stop offset="100%" stopColor="#0f1218" />
             </linearGradient>
             <linearGradient id="headshellBody" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stopColor="#3e4550" />
-              <stop offset="48%" stopColor="#1b1f26" />
-              <stop offset="100%" stopColor="#0d1014" />
+              <stop offset="0%" stopColor="#475161" />
+              <stop offset="46%" stopColor="#1c212a" />
+              <stop offset="100%" stopColor="#0b0e14" />
             </linearGradient>
             <radialGradient id="gimbalInner" cx="35%" cy="32%" r="68%">
-              <stop offset="0%" stopColor="#89929f" />
-              <stop offset="50%" stopColor="#2c323b" />
-              <stop offset="100%" stopColor="#12151a" />
+              <stop offset="0%" stopColor="#9aa5b5" />
+              <stop offset="50%" stopColor="#2f3642" />
+              <stop offset="100%" stopColor="#11141b" />
             </radialGradient>
-            <linearGradient id="goldPin" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="#c49a45" />
-              <stop offset="50%" stopColor="#f6dd94" />
-              <stop offset="100%" stopColor="#9c752b" />
+            <linearGradient id="platinumPin" x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="#94a3b8" />
+              <stop offset="48%" stopColor="#ffffff" />
+              <stop offset="100%" stopColor="#64748b" />
             </linearGradient>
           </defs>
 
@@ -303,14 +316,22 @@ export const Tonearm: React.FC<TonearmProps> = ({
             d="M 19.8 34 L 28.2 34 L 26.8 258 L 21.2 258 Z"
             fill="url(#armTitanium)"
           />
-          {/* Subtle specular wire highlight along left edge of wand */}
+            {/* Subtle specular wire highlight along left edge of wand */}
           <line
-            x1="21.5"
+            x1="21.4"
             y1="38"
-            x2="22.4"
+            x2="22.3"
             y2="254"
-            stroke="rgba(255,255,255,0.55)"
-            strokeWidth="0.9"
+            stroke="rgba(255,255,255,0.72)"
+            strokeWidth="1.05"
+          />
+          <line
+            x1="26.5"
+            y1="38"
+            x2="25.6"
+            y2="254"
+            stroke="rgba(15,23,42,0.42)"
+            strokeWidth="0.7"
           />
 
           {/* Angled Audiophile Headshell & Cartridge */}
@@ -323,20 +344,22 @@ export const Tonearm: React.FC<TonearmProps> = ({
               height="11"
               rx="2"
               fill="url(#armTitanium)"
-              stroke="rgba(0,0,0,0.4)"
+              stroke="rgba(0,0,0,0.42)"
               strokeWidth="0.8"
             />
             <line x1="-6" y1="0" x2="6" y2="0" stroke="rgba(0,0,0,0.35)" strokeWidth="0.8" />
-            {/* Gold-plated tonearm contact ring */}
-            <rect x="-5" y="6" width="10" height="3.2" fill="url(#goldPin)" />
+            {/* Brushed platinum tonearm contact ring */}
+            <rect x="-5" y="6" width="10" height="3.2" fill="url(#platinumPin)" />
 
             {/* Chamfered Anodized Aluminum Headshell */}
             <path
               d="M -11 9 L 11 9 L 12.5 52 Q 12.5 57 7.5 57 L -7.5 57 Q -12.5 57 -12.5 52 Z"
               fill="url(#headshellBody)"
-              stroke="rgba(255,255,255,0.22)"
+              stroke="rgba(241,245,249,0.34)"
               strokeWidth="0.95"
             />
+            {/* Optical bevel top highlight on headshell */}
+            <line x1="-9.5" y1="11.2" x2="9.5" y2="11.2" stroke="rgba(255,255,255,0.28)" strokeWidth="0.8" strokeLinecap="round" />
 
             {/* Precision Weight-Reduction Ventilation Slots */}
             <rect x="-7.5" y="16" width="5" height="16" rx="2.5" fill="#090b0f" stroke="rgba(255,255,255,0.12)" strokeWidth="0.6" />

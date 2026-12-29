@@ -13,18 +13,16 @@ import { SourceSwitcherBar } from './components/SourceSwitcherBar'
 import { TitleBar } from './components/TitleBar'
 import { VinylPlayer } from './components/VinylPlayer'
 
-const AlbumCollageView = lazy(() =>
-  import('./components/AlbumCollageView').then((m) => ({ default: m.AlbumCollageView }))
-)
-const SearchOverlay = lazy(() =>
-  import('./components/SearchOverlay').then((m) => ({ default: m.SearchOverlay }))
-)
+import { AlbumCollageView } from './components/AlbumCollageView'
+import { ListeningCalendarView } from './components/ListeningCalendarView'
+import { SearchOverlay } from './components/SearchOverlay'
 const SettingsDrawer = lazy(() =>
   import('./components/SettingsDrawer').then((m) => ({ default: m.SettingsDrawer }))
 )
 import { useAppStore, type ActiveView } from './store/useAppStore'
 import {
   computeButtonMaterialVars,
+  parseHexToRgbTuple,
   resolveButtonMaterialLevel,
   resolveButtonMaterialTier
 } from './utils/buttonMaterial'
@@ -58,6 +56,8 @@ export const App: React.FC = () => {
   const glassColorMode = useAppStore((s) => s.settings.glassColorMode ?? 'ambient')
   const glassTintColor = useAppStore((s) => s.settings.glassTintColor ?? '#4f9cf9')
   const lyricFontWeight = useAppStore((s) => s.settings.lyricFontWeight ?? 600)
+  const currentTrack = useAppStore((s) => s.currentTrack)
+  const playerPaletteAccent = useAppStore((s) => s.playerPalette?.accent)
 
   const [systemPrefersLight, setSystemPrefersLight] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -96,6 +96,28 @@ export const App: React.FC = () => {
       }),
     [effectiveMaterialLevel, glassColorMode, glassTintColor, resolvedTheme]
   )
+  const crystalAccentVars = useMemo(() => {
+    if (!currentTrack || !playerPaletteAccent) {
+      return resolvedTheme === 'light'
+        ? { '--crystal-accent': '#1e293b', '--crystal-accent-rgb': '30, 41, 59' }
+        : { '--crystal-accent': '#e2e8f0', '--crystal-accent-rgb': '226, 232, 240' }
+    }
+    const [r, g, b] = parseHexToRgbTuple(playerPaletteAccent)
+    if (resolvedTheme === 'light') {
+      // Deepen gently toward cool slate so light-mode accents stay crisp and refined
+      const lr = Math.round(r * 0.54 + 24 * 0.46)
+      const lg = Math.round(g * 0.54 + 34 * 0.46)
+      const lb = Math.round(b * 0.54 + 52 * 0.46)
+      const hex = `#${[lr, lg, lb].map((v) => v.toString(16).padStart(2, '0')).join('')}`
+      return { '--crystal-accent': hex, '--crystal-accent-rgb': `${lr}, ${lg}, ${lb}` }
+    }
+    // Lift & soften toward silver-white crystal luminance for effortless dark-mode legibility
+    const dr = Math.round(r * 0.52 + 236 * 0.48)
+    const dg = Math.round(g * 0.52 + 241 * 0.48)
+    const db = Math.round(b * 0.52 + 248 * 0.48)
+    const hex = `#${[dr, dg, db].map((v) => v.toString(16).padStart(2, '0')).join('')}`
+    return { '--crystal-accent': hex, '--crystal-accent-rgb': `${dr}, ${dg}, ${db}` }
+  }, [currentTrack, playerPaletteAccent, resolvedTheme])
   const toastMessage = useAppStore((s) => s.toastMessage)
   const bootstrap = useAppStore((s) => s.bootstrap)
   const togglePlayPause = useAppStore((s) => s.togglePlayPause)
@@ -166,6 +188,11 @@ export const App: React.FC = () => {
     exitingToShelf: OverlayView | null
     exitingToCollage: OverlayView | null
     exitingToSearch: OverlayView | null
+    exitingToCalendar: OverlayView | null
+    enteringFromShelf: boolean
+    collageSuppressEnter: boolean
+    searchSuppressEnter: boolean
+    calendarSuppressEnter: boolean
     outgoingUpperSlot: 'detail' | 'player' | 'artist' | null
     outgoingUpperRole: 'under' | 'exiting' | null
     noEnterSlot: 'detail' | 'player' | 'artist' | null
@@ -175,6 +202,11 @@ export const App: React.FC = () => {
     exitingToShelf: null,
     exitingToCollage: null,
     exitingToSearch: null,
+    exitingToCalendar: null,
+    enteringFromShelf: false,
+    collageSuppressEnter: false,
+    searchSuppressEnter: false,
+    calendarSuppressEnter: false,
     outgoingUpperSlot: null,
     outgoingUpperRole: null,
     noEnterSlot: null,
@@ -192,6 +224,11 @@ export const App: React.FC = () => {
         exitingToShelf: null,
         exitingToCollage: null,
         exitingToSearch: null,
+        exitingToCalendar: null,
+        enteringFromShelf: false,
+        collageSuppressEnter: activeView === 'collage',
+        searchSuppressEnter: activeView === 'search',
+        calendarSuppressEnter: activeView === 'calendar',
         outgoingUpperSlot: null,
         outgoingUpperRole: null,
         noEnterSlot: nextSlot,
@@ -199,6 +236,7 @@ export const App: React.FC = () => {
       })
     } else {
       const nextExitShelf = prev !== 'shelf' && activeView === 'shelf' ? prev : null
+      const nextEnteringFromShelf = prev === 'shelf' && activeView !== 'shelf'
       const nextExitCollage =
         (prev === 'albumDetail' ||
           prev === 'playlistDetail' ||
@@ -215,6 +253,40 @@ export const App: React.FC = () => {
         activeView === 'search'
           ? prev
           : null
+      const nextExitCalendar =
+        (prev === 'albumDetail' ||
+          prev === 'playlistDetail' ||
+          prev === 'artistDetail' ||
+          prev === 'player') &&
+        activeView === 'calendar'
+          ? prev
+          : null
+      // Keep enter animation permanently suppressed for Collage / Search / Calendar when returning from an upper overlay
+      // so clearing `exitingTo*` at timer end NEVER re-triggers fadeIn from opacity 0!
+      const nextCollageSuppressEnter =
+        activeView === 'shelf'
+          ? false
+          : nextExitCollage !== null
+            ? true
+            : prev === 'shelf' && activeView === 'collage'
+              ? false
+              : transitionState.collageSuppressEnter
+      const nextSearchSuppressEnter =
+        activeView === 'shelf'
+          ? false
+          : nextExitSearch !== null
+            ? true
+            : prev === 'shelf' && activeView === 'search'
+              ? false
+              : transitionState.searchSuppressEnter
+      const nextCalendarSuppressEnter =
+        activeView === 'shelf'
+          ? false
+          : nextExitCalendar !== null
+            ? true
+            : prev === 'shelf' && activeView === 'calendar'
+              ? false
+              : transitionState.calendarSuppressEnter
       const crossUpper = prevSlot !== null && nextSlot !== null && prevSlot !== nextSlot
       const nextOutgoingUpperSlot = crossUpper ? prevSlot : null
       const nextOutgoingUpperRole = crossUpper
@@ -237,6 +309,11 @@ export const App: React.FC = () => {
         exitingToShelf: nextExitShelf,
         exitingToCollage: nextExitCollage,
         exitingToSearch: nextExitSearch,
+        exitingToCalendar: nextExitCalendar,
+        enteringFromShelf: nextEnteringFromShelf,
+        collageSuppressEnter: nextCollageSuppressEnter,
+        searchSuppressEnter: nextSearchSuppressEnter,
+        calendarSuppressEnter: nextCalendarSuppressEnter,
         outgoingUpperSlot: nextOutgoingUpperSlot,
         outgoingUpperRole: nextOutgoingUpperRole,
         noEnterSlot: nextNoEnterSlot,
@@ -249,6 +326,11 @@ export const App: React.FC = () => {
     exitingToShelf,
     exitingToCollage,
     exitingToSearch,
+    exitingToCalendar,
+    enteringFromShelf,
+    collageSuppressEnter,
+    searchSuppressEnter,
+    calendarSuppressEnter,
     outgoingUpperSlot,
     outgoingUpperRole,
     noEnterSlot,
@@ -261,21 +343,34 @@ export const App: React.FC = () => {
       clearTimeout(exitTimerRef.current)
       exitTimerRef.current = null
     }
-    if (!exitingToShelf && !exitingToCollage && !exitingToSearch && !outgoingUpperSlot) return
+    if (
+      !exitingToShelf &&
+      !exitingToCollage &&
+      !exitingToSearch &&
+      !exitingToCalendar &&
+      !outgoingUpperSlot &&
+      !enteringFromShelf
+    ) {
+      return
+    }
     const durationMs =
       exitingToCollage === 'player'
         ? 460
         : outgoingUpperSlot
           ? 400
-          : exitingToSearch === 'player'
+          : exitingToSearch === 'player' || exitingToCalendar === 'player'
             ? 360
-            : 340
+            : enteringFromShelf
+              ? 420
+              : 340
     exitTimerRef.current = setTimeout(() => {
       setTransitionState((cur) => ({
         ...cur,
         exitingToShelf: null,
         exitingToCollage: null,
         exitingToSearch: null,
+        exitingToCalendar: null,
+        enteringFromShelf: false,
         outgoingUpperSlot: null,
         outgoingUpperRole: null
       }))
@@ -285,7 +380,14 @@ export const App: React.FC = () => {
     return () => {
       if (exitTimerRef.current) clearTimeout(exitTimerRef.current)
     }
-  }, [exitingToShelf, exitingToCollage, exitingToSearch, outgoingUpperSlot])
+  }, [
+    exitingToShelf,
+    exitingToCollage,
+    exitingToSearch,
+    exitingToCalendar,
+    outgoingUpperSlot,
+    enteringFromShelf
+  ])
 
   useEffect(() => {
     void bootstrap()
@@ -401,6 +503,16 @@ export const App: React.FC = () => {
       activeView === 'player') &&
       (previousView === 'search' || viewStack.includes('search')))
 
+  const calendarAlive =
+    activeView === 'calendar' ||
+    exitingToShelf === 'calendar' ||
+    exitingToCalendar !== null ||
+    ((activeView === 'albumDetail' ||
+      activeView === 'playlistDetail' ||
+      activeView === 'artistDetail' ||
+      activeView === 'player') &&
+      (previousView === 'calendar' || viewStack.includes('calendar')))
+
   const collageUnderDetail =
     collageAlive &&
     (activeView === 'albumDetail' ||
@@ -414,26 +526,36 @@ export const App: React.FC = () => {
   const searchUnderOverlay =
     searchAlive && activeView !== 'search' && exitingToShelf !== 'search'
 
+  const calendarUnderOverlay =
+    calendarAlive && activeView !== 'calendar' && exitingToShelf !== 'calendar'
+
   const activeUpperSlot = upperSlotOf(activeView)
   const exitingTargetView: OverlayView | null =
-    exitingToShelf && exitingToShelf !== 'collage' && exitingToShelf !== 'search'
+    exitingToShelf &&
+    exitingToShelf !== 'collage' &&
+    exitingToShelf !== 'search' &&
+    exitingToShelf !== 'calendar'
       ? exitingToShelf
       : exitingToCollage
         ? exitingToCollage
         : exitingToSearch
+          ? exitingToSearch
+          : exitingToCalendar
   const exitingTargetSlot = upperSlotOf(exitingTargetView)
 
   const upperExitingMode =
     activeView === 'shelf' &&
     exitingToShelf &&
     exitingToShelf !== 'collage' &&
-    exitingToShelf !== 'search'
+    exitingToShelf !== 'search' &&
+    exitingToShelf !== 'calendar'
       ? 'is-exiting'
       : activeView === 'collage' && exitingToCollage === 'player'
         ? 'is-player-to-collage'
         : activeView === 'collage' && exitingToCollage
           ? 'is-exiting-to-collage'
-          : activeView === 'search' && exitingToSearch
+          : (activeView === 'search' && exitingToSearch) ||
+              (activeView === 'calendar' && exitingToCalendar)
             ? 'is-exiting-to-search'
             : ''
 
@@ -485,6 +607,7 @@ export const App: React.FC = () => {
           height: '100%',
           position: 'relative',
           '--lyric-font-weight': String(lyricFontWeight),
+          ...crystalAccentVars,
           ...buttonMaterialVars
         } as React.CSSProperties
       }
@@ -499,37 +622,51 @@ export const App: React.FC = () => {
       {!hibernated && (
         <main className="app-stage">
           <div
-            className={`view-layer-shelf ${activeView === 'shelf' ? 'is-front' : 'is-under'}`}
+            className={`view-layer-shelf ${activeView === 'shelf' ? 'is-front' : 'is-under'} ${
+              activeView !== 'shelf' && !exitingToShelf && !enteringFromShelf ? 'is-occluded' : ''
+            }`}
             aria-hidden={activeView !== 'shelf'}
           >
             <RecordShelf isVisible={activeView === 'shelf'} />
           </div>
 
-          <Suspense fallback={null}>
-            {collageAlive && (
-              <div
-                key="persistent-collage"
-                className={`view-layer-overlay is-collage ${exitingToShelf === 'collage' ? 'is-exiting' : ''} ${
-                  collageUnderDetail ? 'is-under-detail' : ''
-                } ${collageUnderPlayer ? 'is-under-player' : ''}`}
-                aria-hidden={activeView !== 'collage'}
-              >
-                <AlbumCollageView isVisible={activeView === 'collage'} />
-              </div>
-            )}
+          {collageAlive && (
+            <div
+              key="persistent-collage"
+              className={`view-layer-overlay is-collage ${exitingToShelf === 'collage' ? 'is-exiting' : ''} ${
+                collageUnderDetail ? 'is-under-detail' : ''
+              } ${collageUnderPlayer ? 'is-under-player' : ''} ${
+                collageSuppressEnter ? 'is-returning-from-upper' : ''
+              }`}
+              aria-hidden={activeView !== 'collage'}
+            >
+              <AlbumCollageView isVisible={activeView === 'collage'} />
+            </div>
+          )}
 
-            {searchAlive && (
-              <div
-                key="persistent-search"
-                className={`view-layer-overlay is-search ${exitingToShelf === 'search' ? 'is-exiting' : ''} ${
-                  searchUnderOverlay ? 'is-under-overlay' : ''
-                } ${exitingToSearch ? 'is-returning-from-upper' : ''}`}
-                aria-hidden={activeView !== 'search'}
-              >
-                <SearchOverlay />
-              </div>
-            )}
-          </Suspense>
+          {searchAlive && (
+            <div
+              key="persistent-search"
+              className={`view-layer-overlay is-search ${exitingToShelf === 'search' ? 'is-exiting' : ''} ${
+                searchUnderOverlay ? 'is-under-overlay' : ''
+              } ${searchSuppressEnter ? 'is-returning-from-upper' : ''}`}
+              aria-hidden={activeView !== 'search'}
+            >
+              <SearchOverlay />
+            </div>
+          )}
+
+          {calendarAlive && (
+            <div
+              key="persistent-calendar"
+              className={`view-layer-overlay is-search is-calendar ${exitingToShelf === 'calendar' ? 'is-exiting' : ''} ${
+                calendarUnderOverlay ? 'is-under-overlay' : ''
+              } ${calendarSuppressEnter ? 'is-returning-from-upper' : ''}`}
+              aria-hidden={activeView !== 'calendar'}
+            >
+              <ListeningCalendarView isVisible={activeView === 'calendar'} />
+            </div>
+          )}
 
           {detailSlotState && (
             <div

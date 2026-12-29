@@ -1,10 +1,22 @@
-import React, { useLayoutEffect, useRef, useState } from 'react'
-import { Dices, FolderPlus, Heart, ListPlus, ListStart, Loader2, Play, Shuffle, Star } from 'lucide-react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  Dices,
+  FolderPlus,
+  Heart,
+  ListPlus,
+  ListStart,
+  Play,
+  Search,
+  Shuffle,
+  Star,
+  X
+} from 'lucide-react'
 import type { BackdropStyle, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDurationPrime } from '../utils/formatTime'
 import { CoverArt } from './CoverArt'
 import { FluidBackdrop } from './FluidBackdrop'
+import { LiveEqualizerBars } from './LiveEqualizerBars'
 
 interface AlbumDetailProps {
   skipReveal?: boolean
@@ -38,8 +50,13 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const openArtist = useAppStore((s) => s.openArtist)
 
   const sleeveRef = useRef<HTMLDivElement | null>(null)
+  const [playlistQuery, setPlaylistQuery] = useState('')
   const detailKey = activeView === 'playlistDetail' ? selectedPlaylist?.id : selectedAlbum?.id
   const [isReturningFromPlayer] = useState(() => transitionOrigin?.mode === 'flat')
+
+  useEffect(() => {
+    setPlaylistQuery('')
+  }, [detailKey])
 
   // Shared-element FLIP morph from either 3D shelf sleeve or flat VinylPlayer sleeve
   useLayoutEffect(() => {
@@ -101,6 +118,16 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
   const coverUrl = isPlaylist ? selectedPlaylist?.coverUrl : selectedAlbum?.coverUrl
   const tracks: Track[] = isPlaylist ? selectedPlaylistTracks : selectedAlbum?.tracks ?? []
   const loading = isPlaylist ? selectedPlaylistLoading : selectedAlbumLoading
+  const normalizedQuery = isPlaylist ? playlistQuery.trim().toLowerCase() : ''
+
+  const filteredEntries = useMemo(() => {
+    const entries = tracks.map((track, origIdx) => ({ track, origIdx }))
+    if (!normalizedQuery) return entries
+    return entries.filter(({ track }) => {
+      const hay = `${track.title} ${track.artist} ${track.albumTitle}`.toLowerCase()
+      return hay.includes(normalizedQuery)
+    })
+  }, [tracks, normalizedQuery])
 
   const metaLine = isPlaylist
     ? `${tracks.length} 首曲目`
@@ -264,19 +291,56 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
               )}
           </div>
 
+          {isPlaylist && !loading && tracks.length > 0 && (
+            <div className="playlist-search-bar">
+              <Search size={14} className="playlist-search-icon" />
+              <input
+                type="text"
+                value={playlistQuery}
+                onChange={(e) => setPlaylistQuery(e.target.value)}
+                placeholder="搜索歌单内的歌曲、歌手或专辑..."
+                className="playlist-search-input"
+                aria-label="搜索歌单曲目"
+              />
+              {normalizedQuery && (
+                <span className="playlist-search-count">
+                  {filteredEntries.length} / {tracks.length}
+                </span>
+              )}
+              {playlistQuery && (
+                <button
+                  type="button"
+                  className="playlist-search-clear"
+                  onClick={() => setPlaylistQuery('')}
+                  title="清空搜索"
+                  aria-label="清空搜索"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+          )}
+
           {loading ? (
-            <div
-              style={{
-                flex: 1,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 10,
-                color: subTextColor
-              }}
-            >
-              <Loader2 size={20} className="dock-mini-cover spinning" />
-              <span style={{ fontSize: 13 }}>正在加载曲目列表...</span>
+            <div className="crystal-detail-skeleton" aria-busy="true" aria-label="正在加载曲目列表">
+              {Array.from({ length: 8 }).map((_, i) => (
+                <div key={i} className="crystal-detail-sk-row">
+                  <div className="crystal-sk" style={{ width: 22, height: 12 }} />
+                  <div className="crystal-detail-sk-main">
+                    <div
+                      className="crystal-sk"
+                      style={{ width: `${54 + ((i * 13) % 30)}%`, height: 14 }}
+                    />
+                    {isPlaylist && (
+                      <div
+                        className="crystal-sk"
+                        style={{ width: `${32 + ((i * 11) % 24)}%`, height: 10 }}
+                      />
+                    )}
+                  </div>
+                  <div className="crystal-sk" style={{ width: 34, height: 12 }} />
+                </div>
+              ))}
             </div>
           ) : tracks.length === 0 ? (
             <div
@@ -291,54 +355,53 @@ export const AlbumDetail: React.FC<AlbumDetailProps> = ({ skipReveal = false }) 
             >
               暂无曲目
             </div>
+          ) : filteredEntries.length === 0 ? (
+            <div className="playlist-search-empty">
+              <span>未在当前歌单中找到与「{playlistQuery.trim()}」匹配的歌曲</span>
+              <button
+                type="button"
+                className="detail-action-pill playlist-search-reset"
+                onClick={() => setPlaylistQuery('')}
+              >
+                清空搜索
+              </button>
+            </div>
           ) : (
             <div className="tracklist-scroll">
-              {tracks.map((track, idx) => {
+              {filteredEntries.map(({ track, origIdx }) => {
                 const active = currentTrack?.id === track.id && currentTrack?.source === track.source
                 return (
                   <div
-                    key={`${track.id}-${idx}`}
-                    className={`track-row ${active ? 'playing' : ''}`}
-                    onClick={() => void playTrackList(tracks, idx, detailAutoOpenPlayer)}
+                    key={`${track.id}-${origIdx}`}
+                    className={`track-row ${isPlaylist ? 'is-playlist-row' : ''} ${
+                      active ? 'playing' : ''
+                    }`}
+                    onClick={() => void playTrackList(tracks, origIdx, detailAutoOpenPlayer)}
                   >
-                    <span
-                      style={{
-                        fontSize: 13,
-                        fontVariantNumeric: 'tabular-nums',
-                        color: subTextColor
-                      }}
-                    >
-                      {String(track.trackNo ?? idx + 1).padStart(2, '0')}
+                    <span className="track-row-num" style={{ color: subTextColor }}>
+                      {active ? (
+                        <LiveEqualizerBars playing={isPlaying} size="md" />
+                      ) : (
+                        String(track.trackNo ?? origIdx + 1).padStart(2, '0')
+                      )}
                     </span>
+
+                    {isPlaylist && (
+                      <div className="detail-track-cover">
+                        <CoverArt src={track.coverUrl} alt={track.title} thumb />
+                      </div>
+                    )}
 
                     <div style={{ minWidth: 0 }}>
                       <div
+                        className="track-row-title"
                         style={{
-                          fontSize: 15,
-                          fontWeight: active ? 600 : 500,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 8
+                          fontWeight: active ? 600 : 500
                         }}
                       >
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {track.title}
                         </span>
-                        {active && isPlaying && (
-                          <span
-                            style={{
-                              fontSize: 11,
-                              padding: '1px 7px',
-                              borderRadius: 999,
-                              background: 'rgba(255,255,255,0.22)'
-                            }}
-                          >
-                            播放中
-                          </span>
-                        )}
                       </div>
                       {isPlaylist && (
                         <div

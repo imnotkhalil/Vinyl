@@ -16,8 +16,10 @@ export const TitleBar: React.FC = () => {
   const isMaximized = useAppStore((s) => s.isMaximized)
   const isFullscreen = useAppStore((s) => s.isFullscreen)
   const isDynamicIslandOpen = useAppStore((s) => s.isDynamicIslandOpen)
+  const availableUpdate = useAppStore((s) => s.availableUpdate)
 
   const setShowSettings = useAppStore((s) => s.setShowSettings)
+  const setAvailableUpdate = useAppStore((s) => s.setAvailableUpdate)
   const toggleFullscreen = useAppStore((s) => s.toggleFullscreen)
 
   const [revealed, setRevealed] = useState(false)
@@ -26,6 +28,24 @@ export const TitleBar: React.FC = () => {
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const isScanning = Boolean(scanProgress && !scanProgress.done)
+  const availableUpdateVer =
+    availableUpdate?.status === 'available' ? availableUpdate.latestVersion : null
+
+  // Quietly check GitHub Releases (direct-first + Cloudflare Worker fallback) after startup settles
+  useEffect(() => {
+    let cancelled = false
+    const timer = setTimeout(() => {
+      void window.vinylAPI?.checkForUpdates?.(false).then((res) => {
+        if (!cancelled && res) {
+          setAvailableUpdate(res)
+        }
+      })
+    }, 3500)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [setAvailableUpdate])
 
   useEffect(() => {
     const cancelHide = () => {
@@ -38,7 +58,7 @@ export const TitleBar: React.FC = () => {
     const scheduleHide = (delayMs: number) => {
       cancelHide()
       hideTimerRef.current = setTimeout(() => {
-        if (!hoveringRef.current && lastPointerYRef.current > 62) {
+        if (!hoveringRef.current && lastPointerYRef.current > 46) {
           setRevealed(false)
         }
       }, delayMs)
@@ -46,25 +66,25 @@ export const TitleBar: React.FC = () => {
 
     const onMouseMove = (e: MouseEvent) => {
       lastPointerYRef.current = e.clientY
-      if (e.clientY <= 54) {
+      if (e.clientY <= 38) {
         cancelHide()
         setRevealed(true)
-      } else if (e.clientY > 68) {
+      } else if (e.clientY > 48) {
         hoveringRef.current = false
-        scheduleHide(340)
+        scheduleHide(260)
       }
     }
 
     // Important on Windows Electron: moving onto -webkit-app-region: drag triggers document mouseleave
-    // with clientY <= 54! Keep the bar pinned when cursor is at the top drag bar; only hide when leaving elsewhere.
+    // with clientY <= 44! Keep the bar pinned when cursor is at the top drag bar; only hide when leaving elsewhere.
     const onMouseLeave = (e: MouseEvent) => {
-      if (e.clientY <= 56) {
+      if (e.clientY <= 44) {
         cancelHide()
         return
       }
       hoveringRef.current = false
       lastPointerYRef.current = 999
-      scheduleHide(300)
+      scheduleHide(260)
     }
 
     const onWindowBlur = () => {
@@ -109,20 +129,20 @@ export const TitleBar: React.FC = () => {
         }}
         onMouseLeave={(e) => {
           // Only unpin if cursor actually exited downward below the bar (not into drag region)
-          if (e.clientY <= 52) return
+          if (e.clientY <= 44) return
           hoveringRef.current = false
           lastPointerYRef.current = e.clientY
           if (hideTimerRef.current) clearTimeout(hideTimerRef.current)
           hideTimerRef.current = setTimeout(() => {
-            if (!hoveringRef.current && lastPointerYRef.current > 62) {
+            if (!hoveringRef.current && lastPointerYRef.current > 46) {
               setRevealed(false)
             }
-          }, 320)
+          }, 240)
         }}
       >
         <div className="titlebar-left no-drag">
           {isScanning && scanProgress && (
-            <span style={{ fontSize: 11, color: 'rgba(255,255,255,0.68)', marginLeft: 6 }}>
+            <span className="titlebar-scan-pill">
               扫描中 {scanProgress.scanned}/{scanProgress.total}
             </span>
           )}
@@ -142,21 +162,29 @@ export const TitleBar: React.FC = () => {
             onClick={() => void window.vinylAPI?.toggleDynamicIsland()}
             title="屏幕顶部灵动岛悬浮条"
           >
-            <PanelTop size={15} />
+            <PanelTop size={14.5} />
           </button>
 
           <button
             className="tb-icon-btn"
+            style={{ position: 'relative' }}
             onClick={() => setShowSettings(true)}
-            title="设置与账号管理"
+            title={
+              availableUpdateVer
+                ? `设置与偏好（发现新版本 v${availableUpdateVer}）`
+                : '设置与偏好'
+            }
           >
-            <Settings size={15} />
+            <Settings size={14.5} />
+            {availableUpdateVer && <span className="tb-update-dot" aria-hidden="true" />}
           </button>
 
           {!window.vinylAPI?.isMac && (
             <>
               <div
-                style={{ width: 1, height: 14, background: 'rgba(255,255,255,0.16)', margin: '0 4px' }}
+                className="titlebar-ctrl-divider"
+                style={{ margin: '0 4px' }}
+                aria-hidden="true"
               />
 
               <button
@@ -164,21 +192,21 @@ export const TitleBar: React.FC = () => {
                 onClick={() => void window.vinylAPI?.minimizeWindow()}
                 title="最小化"
               >
-                <Minus size={15} />
+                <Minus size={14.5} />
               </button>
               <button
                 className="tb-icon-btn"
                 onClick={() => void window.vinylAPI?.maximizeWindow()}
                 title={isMaximized ? '还原' : '最大化'}
               >
-                {isMaximized ? <Copy size={13} /> : <Square size={13} />}
+                {isMaximized ? <Copy size={12.5} /> : <Square size={12.5} />}
               </button>
               <button
                 className="tb-icon-btn close"
                 onClick={() => void window.vinylAPI?.closeWindow()}
                 title="关闭"
               >
-                <X size={15} />
+                <X size={14.5} />
               </button>
             </>
           )}

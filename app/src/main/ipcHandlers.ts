@@ -11,10 +11,13 @@ import type {
   OnlineSource,
   PlayerSnapshot,
   Playlist,
+  RecordListeningInput,
   Track,
-  TrackNoteColor
+  TrackNoteColor,
+  UpdateRoutePreference
 } from '../shared/types'
 import { resolveAppleMotionCover, warmAppleMusicToken } from './domain/appleMotionCover'
+import type { AppUpdater } from './domain/appUpdater'
 import { ensureBilingualLyrics } from './domain/lyricTranslator'
 import type { AppleMusicCompanion } from './providers/appleMusicCompanion'
 import type { AppleBridgeStateEvent, AppleMusicKitBridge } from './providers/appleMusicKitBridge'
@@ -30,21 +33,62 @@ export function registerIpcHandlers(deps: {
   windowManager: WindowManager
   appleBridge?: AppleMusicKitBridge
   appleCompanion?: AppleMusicCompanion
+  appUpdater?: AppUpdater
 }): void {
-  const { db, cache, registry, windowManager, appleBridge, appleCompanion } = deps
+  const { db, cache, registry, windowManager, appleBridge, appleCompanion, appUpdater } = deps
 
   // Pre-warm Apple Music public web JWT in background so the very first album gets ~300ms direct amp-api hits
   if (process.platform !== 'darwin') warmAppleMusicToken(cache)
   const localOnly = (source?: MusicSource) =>
     source === 'local' && process.platform === 'darwin' && !db.getSettings().localOnlineLookup
 
-  // ---- App Info ----
+  // ---- App Info & Updater ----
   ipcMain.handle('app:getVersionInfo', () => ({
     version: app.getVersion(),
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     platform: process.platform
   }))
+  ipcMain.handle('updater:getState', () => {
+    return (
+      appUpdater?.getCachedState() ?? {
+        check: null,
+        progress: null,
+        downloadedFilePath: null
+      }
+    )
+  })
+  ipcMain.handle('updater:check', (_e, force = false) => {
+    if (!appUpdater) {
+      return {
+        status: 'error',
+        currentVersion: app.getVersion(),
+        latestVersion: app.getVersion(),
+        tagName: `v${app.getVersion()}`,
+        releaseUrl: 'https://github.com/imnotkhalil/Vinyl/releases/latest',
+        checkedAt: Date.now(),
+        error: '更新服务未初始化'
+      }
+    }
+    return appUpdater.checkForUpdates(Boolean(force))
+  })
+  ipcMain.handle('updater:download', (_e, routePreference: UpdateRoutePreference = 'auto') => {
+    if (!appUpdater) return { ok: false, error: '更新服务未初始化' }
+    return appUpdater.downloadUpdate(routePreference)
+  })
+  ipcMain.handle('updater:cancel', () => {
+    return appUpdater?.cancelDownload() ?? false
+  })
+  ipcMain.handle('updater:install', () => {
+    if (!appUpdater) return { ok: false, error: '更新服务未初始化' }
+    return appUpdater.installDownloadedUpdate()
+  })
+  ipcMain.handle('updater:reveal', () => {
+    return appUpdater?.revealDownloadedFile() ?? false
+  })
+  ipcMain.handle('updater:openRelease', () => {
+    return appUpdater?.openReleasePage()
+  })
 
   // ---- Window Controls ----
   ipcMain.handle('window:minimize', () => {
@@ -488,6 +532,110 @@ export function registerIpcHandlers(deps: {
   })
   ipcMain.handle('library:recordPlay', (_e, source: MusicSource, trackId: string) => {
     return db.incrementPlayCount(source, trackId)
+  })
+  const listeningBackfillInFlight = new Map<MusicSource, Promise<void>>()
+  const listeningBackfillTriedSession = new Set<MusicSource>()
+
+  const ensureHistoricalListeningBackfill = async (source: MusicSource): Promise<void> => {
+    if (db.isListeningBackfillDone(source)) return
+    const existingPromise = listeningBackfillInFlight.get(source)
+    if (existingPromise) return existingPromise
+
+    const pending = db.getPendingHistoricalPlays(source)
+    if (pending.rows.length === 0) {
+      db.markListeningBackfillDone(source, { imported: 0, unresolved: 0, completedAt: Date.now() })
+      return
+    }
+    if (listeningBackfillTriedSession.has(source)) return
+
+    const task = (async () => {
+      listeningBackfillTriedSession.add(source)
+      const uniqueTrackIds = Array.from(new Set(pending.rows.map((r) => r.trackId)))
+      let resolvedMap = new Map<string, Track>()
+      const provider = registry.get(source)
+
+      try {
+        if (provider.resolveTracksByIds) {
+          resolvedMap = await provider.resolveTracksByIds(uniqueTrackIds)
+        } else {
+          const wanted = new Set(uniqueTrackIds)
+          const playlists = await provider.getPlaylists().catch(() => [])
+          const ordered = [
+            ...playlists.filter((p) => p.isLikedPlaylist),
+            ...playlists.filter((p) => !p.isLikedPlaylist)
+          ].slice(0, 4)
+          for (const pl of ordered) {
+            if (resolvedMap.size >= wanted.size) break
+            const tracks = await provider.getPlaylistTracks(pl.id).catch(() => [])
+            for (const t of tracks) {
+              if (wanted.has(t.id) && !resolvedMap.has(t.id)) {
+                resolvedMap.set(t.id, t)
+              }
+            }
+          }
+        }
+      } catch {
+        // leave unresolved for retry when online
+      }
+
+      const toInsert: Array<{
+        track: Track
+        dateKey: string
+        listenedSec: number
+        playEvents: number
+        lastPlayedAt: number
+      }> = []
+      let unresolvedCount = 0
+
+      for (const row of pending.rows) {
+        const track = resolvedMap.get(row.trackId)
+        if (!track) {
+          unresolvedCount += 1
+          continue
+        }
+        const unitDur =
+          track.duration > 15 && track.duration < 3600 ? Math.round(track.duration) : 210
+        const safeCount = Math.max(1, Math.min(50, Math.round(row.count)))
+        toInsert.push({
+          track,
+          dateKey: row.dateKey,
+          listenedSec: unitDur * safeCount,
+          playEvents: safeCount,
+          lastPlayedAt: row.lastPlayedAt
+        })
+      }
+
+      const imported = db.insertHistoricalListeningRows(toInsert)
+      // Mark backfill completed once all or substantial majority of legacy rows were resolved
+      // (keeps offline / unauthenticated openings retryable next session)
+      if (imported > 0 && unresolvedCount / pending.rows.length <= 0.35) {
+        db.markListeningBackfillDone(source, {
+          imported,
+          unresolved: unresolvedCount,
+          completedAt: Date.now()
+        })
+      } else if (imported === 0) {
+        // Allow retry if user signs in or comes online later in the same session
+        listeningBackfillTriedSession.delete(source)
+      }
+    })().finally(() => {
+      listeningBackfillInFlight.delete(source)
+    })
+
+    listeningBackfillInFlight.set(source, task)
+    return task
+  }
+
+  ipcMain.handle('stats:recordListening', (_e, input: RecordListeningInput) => {
+    db.recordListeningProgress(input)
+  })
+  ipcMain.handle('stats:getListeningCalendar', async (_e, source: MusicSource) => {
+    await ensureHistoricalListeningBackfill(source)
+    return db.getListeningCalendarSummary(source)
+  })
+  ipcMain.handle('stats:getListeningDayDetail', async (_e, source: MusicSource, dateKey: string) => {
+    await ensureHistoricalListeningBackfill(source)
+    return db.getListeningDayDetail(source, dateKey)
   })
   ipcMain.handle(
     'library:scrobblePlay',

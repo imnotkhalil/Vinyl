@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react'
-import { Disc3, Heart, Loader2, Play, Shuffle, User2 } from 'lucide-react'
+import { Disc3, Heart, Play, Shuffle, User2 } from 'lucide-react'
 import type { Album, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { formatDurationPrime } from '../utils/formatTime'
 import { CoverArt } from './CoverArt'
+import { LiveEqualizerBars } from './LiveEqualizerBars'
 
 export const ArtistDetail: React.FC = () => {
   const artistDetail = useAppStore((s) => s.selectedArtist)
@@ -15,6 +16,7 @@ export const ArtistDetail: React.FC = () => {
   const playTrackList = useAppStore((s) => s.playTrackList)
   const openAlbum = useAppStore((s) => s.openAlbum)
   const toggleLikeTrack = useAppStore((s) => s.toggleLikeTrack)
+  const detailAutoOpenPlayer = useAppStore((s) => s.settings.detailPlayAutoOpenPlayer !== false)
 
   const [bioExpanded, setBioExpanded] = useState(false)
   const [tracksExpanded, setTracksExpanded] = useState(false)
@@ -44,13 +46,13 @@ export const ArtistDetail: React.FC = () => {
 
   const handlePlayAll = () => {
     if (hotTracks.length === 0) return
-    void playTrackList(hotTracks, 0, true)
+    void playTrackList(hotTracks, 0, detailAutoOpenPlayer)
   }
 
   const handleShufflePlay = () => {
     if (hotTracks.length === 0) return
     const shuffled = [...hotTracks].sort(() => Math.random() - 0.5)
-    void playTrackList(shuffled, 0, true)
+    void playTrackList(shuffled, 0, detailAutoOpenPlayer)
   }
 
   const handleOpenAlbumCard = (album: Album, el: HTMLElement | null) => {
@@ -140,9 +142,42 @@ export const ArtistDetail: React.FC = () => {
           </header>
 
           {loading ? (
-            <div className="artist-loading-box">
-              <Loader2 size={28} className="dock-mini-cover spinning" />
-              <span>正在加载歌手简介、热门单曲与发行专辑...</span>
+            <div className="crystal-artist-skeleton" aria-busy="true" aria-label="正在加载歌手信息">
+              <div className="crystal-artist-sk-card">
+                <div className="crystal-sk" style={{ width: 96, height: 18, marginBottom: 14 }} />
+                <div className="crystal-sk" style={{ width: '92%', height: 12, marginBottom: 9 }} />
+                <div className="crystal-sk" style={{ width: '78%', height: 12 }} />
+              </div>
+              <div className="crystal-artist-sk-card">
+                <div className="crystal-sk" style={{ width: 112, height: 18, marginBottom: 14 }} />
+                <div className="crystal-sk-rows">
+                  {Array.from({ length: 5 }).map((_, i) => (
+                    <div key={i} className="crystal-sk-row">
+                      <div className="crystal-sk crystal-sk-thumb" />
+                      <div className="crystal-sk-row-lines">
+                        <div
+                          className="crystal-sk"
+                          style={{ width: `${52 + ((i * 11) % 30)}%`, height: 13 }}
+                        />
+                        <div
+                          className="crystal-sk"
+                          style={{ width: `${30 + ((i * 9) % 24)}%`, height: 10 }}
+                        />
+                      </div>
+                      <div className="crystal-sk" style={{ width: 34, height: 11 }} />
+                    </div>
+                  ))}
+                </div>
+              </div>
+              <div className="crystal-artist-sk-albums">
+                {Array.from({ length: 5 }).map((_, i) => (
+                  <div key={i} className="cw-skeleton-card">
+                    <div className="crystal-sk cw-skeleton-cover" />
+                    <div className="crystal-sk" style={{ width: '74%', height: 12 }} />
+                    <div className="crystal-sk" style={{ width: '48%', height: 10 }} />
+                  </div>
+                ))}
+              </div>
             </div>
           ) : (
             <>
@@ -185,15 +220,11 @@ export const ArtistDetail: React.FC = () => {
                           <div
                             key={`${track.id}-${idx}`}
                             className={`artist-track-row ${isCur ? 'is-active' : ''}`}
-                            onClick={() => void playTrackList(hotTracks, idx, true)}
+                            onClick={() => void playTrackList(hotTracks, idx, detailAutoOpenPlayer)}
                           >
                             <span className="artist-track-rank">
-                              {isCur && isPlaying ? (
-                                <span className="cf-eq-bars playing" aria-hidden="true">
-                                  <i />
-                                  <i />
-                                  <i />
-                                </span>
+                              {isCur ? (
+                                <LiveEqualizerBars playing={isPlaying} size="md" />
                               ) : (
                                 String(idx + 1).padStart(2, '0')
                               )}

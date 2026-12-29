@@ -1,11 +1,16 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   AlignHorizontalJustifyCenter,
+  Check,
+  Download,
+  ExternalLink,
+  FolderOpen,
   Monitor,
   Moon,
   MoveHorizontal,
   MoveVertical,
   Play,
+  RefreshCw,
   Sparkles,
   Sun,
   X
@@ -15,7 +20,9 @@ import type {
   CacheStats,
   CollageDriftDirection,
   GlassColorMode,
-  ThemeMode
+  ThemeMode,
+  UpdateCheckResult,
+  UpdateDownloadProgress
 } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import {
@@ -44,15 +51,97 @@ const QUALITY_OPTIONS: Array<{ id: AudioQuality; label: string; desc: string }> 
 
 function shortcut(value: string): string {
   if (!window.vinylAPI?.isMac) return value
-  return value.replace('CommandOrControl+', '⌘').replace('Control+', '⌃').replace('Command+', '⌘')
-    .replace('Alt+', '⌥').replace('Space', '空格').replace('Right', '→').replace('Left', '←')
+  return value
+    .replace('CommandOrControl+', '⌘')
+    .replace('Control+', '⌃')
+    .replace('Command+', '⌘')
+    .replace('Alt+', '⌥')
+    .replace('Space', '空格')
+    .replace('Right', '→')
+    .replace('Left', '←')
+}
+
+type SettingsCategory = 'appearance' | 'playback' | 'visual' | 'desktop' | 'about'
+
+const SETTINGS_CATEGORIES: Array<{ id: SettingsCategory; label: string }> = [
+  { id: 'appearance', label: '外观' },
+  { id: 'playback', label: '播放' },
+  { id: 'visual', label: '画面' },
+  { id: 'desktop', label: '桌面' },
+  { id: 'about', label: '关于' }
+]
+
+const SETTINGS_CATEGORY_KEY = 'vinyl_settings_category_v1'
+const SETTINGS_SCROLL_KEY = 'vinyl_settings_scroll_top_v1'
+const SETTINGS_SCROLL_MAP_KEY = 'vinyl_settings_scroll_map_v1'
+let rememberedSettingsCategory: SettingsCategory | null = null
+let rememberedSettingsScrollMap: Partial<Record<SettingsCategory, number>> | null = null
+
+function readSavedSettingsCategory(): SettingsCategory {
+  if (rememberedSettingsCategory) return rememberedSettingsCategory
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_CATEGORY_KEY) as SettingsCategory | null
+    if (raw && SETTINGS_CATEGORIES.some((c) => c.id === raw)) {
+      rememberedSettingsCategory = raw
+      return raw
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'appearance'
+}
+
+function saveSettingsCategory(cat: SettingsCategory): void {
+  rememberedSettingsCategory = cat
+  try {
+    window.localStorage.setItem(SETTINGS_CATEGORY_KEY, cat)
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readSavedSettingsScrollMap(): Partial<Record<SettingsCategory, number>> {
+  if (rememberedSettingsScrollMap) return rememberedSettingsScrollMap
+  const map: Partial<Record<SettingsCategory, number>> = {}
+  try {
+    const rawMap = window.localStorage.getItem(SETTINGS_SCROLL_MAP_KEY)
+    if (rawMap) {
+      const parsed = JSON.parse(rawMap) as Record<string, unknown>
+      for (const c of SETTINGS_CATEGORIES) {
+        const v = Number(parsed[c.id])
+        if (Number.isFinite(v) && v > 0) map[c.id] = v
+      }
+    } else {
+      const legacy = Number(window.localStorage.getItem(SETTINGS_SCROLL_KEY) ?? 0)
+      if (Number.isFinite(legacy) && legacy > 0) map.appearance = legacy
+    }
+  } catch {
+    // ignore storage errors
+  }
+  rememberedSettingsScrollMap = map
+  return map
+}
+
+function saveSettingsScrollTop(cat: SettingsCategory, top: number): void {
+  const safeTop = Math.max(0, Math.round(top))
+  const map = readSavedSettingsScrollMap()
+  map[cat] = safeTop
+  rememberedSettingsScrollMap = map
+  try {
+    window.localStorage.setItem(SETTINGS_SCROLL_MAP_KEY, JSON.stringify(map))
+    window.localStorage.setItem(SETTINGS_SCROLL_KEY, String(safeTop))
+  } catch {
+    // ignore storage errors
+  }
 }
 
 export const SettingsDrawer: React.FC = () => {
   const show = useAppStore((s) => s.showSettings)
+  const settingsFocusVersionSeq = useAppStore((s) => s.settingsFocusVersionSeq)
   const settings = useAppStore((s) => s.settings)
 
   const setShowSettings = useAppStore((s) => s.setShowSettings)
+  const setAvailableUpdate = useAppStore((s) => s.setAvailableUpdate)
   const setAudioQuality = useAppStore((s) => s.setAudioQuality)
   const previewSettings = useAppStore((s) => s.previewSettings)
   const updateSettings = useAppStore((s) => s.updateSettings)
@@ -65,14 +154,38 @@ export const SettingsDrawer: React.FC = () => {
     chrome: string
     platform: string
   } | null>(null)
+  const [updateCheck, setUpdateCheck] = useState<UpdateCheckResult | null>(null)
+  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(null)
+  const [downloadedPath, setDownloadedPath] = useState<string | null>(null)
+  const [showReleaseNotes, setShowReleaseNotes] = useState(false)
+  const [activeCategory, setActiveCategory] = useState<SettingsCategory>(() =>
+    readSavedSettingsCategory()
+  )
   const [mounted, setMounted] = useState(show)
   const [visible, setVisible] = useState(false)
   const materialSaveTimerRef = useRef<number | null>(null)
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null)
+  const scrollSaveTimerRef = useRef<number | null>(null)
+  const versionSectionRef = useRef<HTMLElement | null>(null)
+  const lastFocusedSeqRef = useRef(0)
+
+  const handleSelectCategory = (next: SettingsCategory) => {
+    if (next === activeCategory) return
+    if (scrollContainerRef.current) {
+      saveSettingsScrollTop(activeCategory, scrollContainerRef.current.scrollTop)
+    }
+    setActiveCategory(next)
+    saveSettingsCategory(next)
+  }
 
   useEffect(() => {
     return () => {
       if (materialSaveTimerRef.current) {
         window.clearTimeout(materialSaveTimerRef.current)
+      }
+      if (scrollSaveTimerRef.current) {
+        window.clearTimeout(scrollSaveTimerRef.current)
       }
     }
   }, [])
@@ -85,17 +198,137 @@ export const SettingsDrawer: React.FC = () => {
       })
       return () => cancelAnimationFrame(raf1)
     } else {
+      if (scrollContainerRef.current) {
+        saveSettingsScrollTop(activeCategory, scrollContainerRef.current.scrollTop)
+      }
       setVisible(false)
       const timer = setTimeout(() => setMounted(false), 320)
       return () => clearTimeout(timer)
     }
-  }, [show])
+  }, [show, activeCategory])
+
+  // Restore last scroll position per category upon opening or switching category
+  useLayoutEffect(() => {
+    if (!mounted || !show) return
+    if (settingsFocusVersionSeq > lastFocusedSeqRef.current) return
+    const targetTop = readSavedSettingsScrollMap()[activeCategory] ?? 0
+    const el = scrollContainerRef.current
+    if (el) el.scrollTop = targetTop
+    const raf = requestAnimationFrame(() => {
+      if (scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = targetTop
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [mounted, show, activeCategory, settingsFocusVersionSeq])
+
+  const handleDrawerScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const top = e.currentTarget.scrollTop
+    const map = readSavedSettingsScrollMap()
+    map[activeCategory] = Math.max(0, Math.round(top))
+    if (scrollSaveTimerRef.current) window.clearTimeout(scrollSaveTimerRef.current)
+    scrollSaveTimerRef.current = window.setTimeout(() => {
+      scrollSaveTimerRef.current = null
+      saveSettingsScrollTop(activeCategory, top)
+    }, 120)
+  }
 
   useEffect(() => {
     if (!show || !window.vinylAPI) return
     void window.vinylAPI.getCacheStats().then(setCacheStats)
     void window.vinylAPI.getAppVersionInfo?.().then(setAppInfo)
-  }, [show])
+
+    let cancelled = false
+    const unsub = window.vinylAPI.onUpdateDownloadProgress?.((ev) => {
+      if (cancelled) return
+      setUpdateProgress(ev)
+      if (ev.phase === 'completed' && ev.filePath) {
+        setDownloadedPath(ev.filePath)
+      } else if (ev.phase === 'cancelled' || ev.phase === 'error') {
+        setDownloadedPath(null)
+      }
+    })
+
+    void window.vinylAPI.getUpdateState?.().then((state) => {
+      if (cancelled || !state) return
+      if (state.check) setUpdateCheck(state.check)
+      if (state.progress) setUpdateProgress(state.progress)
+      if (state.downloadedFilePath) setDownloadedPath(state.downloadedFilePath)
+      if (!state.check) {
+        setCheckingUpdate(true)
+        void window.vinylAPI
+          .checkForUpdates?.(false)
+          .then((res) => {
+            if (!cancelled && res) {
+              setUpdateCheck(res)
+              setAvailableUpdate(res)
+            }
+          })
+          .finally(() => {
+            if (!cancelled) setCheckingUpdate(false)
+          })
+      } else {
+        setAvailableUpdate(state.check)
+      }
+    })
+
+    return () => {
+      cancelled = true
+      unsub?.()
+    }
+  }, [show, setAvailableUpdate])
+
+  useEffect(() => {
+    if (!show || !visible || settingsFocusVersionSeq <= lastFocusedSeqRef.current) return
+    lastFocusedSeqRef.current = settingsFocusVersionSeq
+    setActiveCategory('about')
+    saveSettingsCategory('about')
+    const timer = window.setTimeout(() => {
+      versionSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 120)
+    return () => window.clearTimeout(timer)
+  }, [show, visible, settingsFocusVersionSeq])
+
+  const handleCheckUpdate = async (force = true) => {
+    if (!window.vinylAPI?.checkForUpdates || checkingUpdate) return
+    setCheckingUpdate(true)
+    try {
+      const res = await window.vinylAPI.checkForUpdates(force)
+      setUpdateCheck(res)
+      setAvailableUpdate(res)
+      if (res.status === 'up-to-date' && force) {
+        showToast(`当前已是最新版本 v${res.currentVersion}`)
+      } else if (res.status === 'available') {
+        showToast(`发现新版本 v${res.latestVersion}`)
+      } else if (res.status === 'error' && res.error) {
+        showToast(res.error)
+      }
+    } finally {
+      setCheckingUpdate(false)
+    }
+  }
+
+  const handleDownloadUpdate = async () => {
+    if (!window.vinylAPI?.downloadUpdate) return
+    setDownloadedPath(null)
+    const res = await window.vinylAPI.downloadUpdate('auto')
+    if (res.ok && res.filePath) {
+      setDownloadedPath(res.filePath)
+      showToast('新版本下载完成，点击即可安装')
+    } else if (res.cancelled) {
+      showToast('已取消更新下载')
+    } else if (res.error) {
+      showToast(res.error)
+    }
+  }
+
+  const handleInstallUpdate = async () => {
+    if (!window.vinylAPI?.installDownloadedUpdate) return
+    const res = await window.vinylAPI.installDownloadedUpdate()
+    if (!res.ok && res.error) {
+      showToast(res.error)
+    }
+  }
 
   if (!mounted) return null
 
@@ -106,21 +339,66 @@ export const SettingsDrawer: React.FC = () => {
     showToast('封面与歌词本地缓存已清空')
   }
 
+  const activeCatIndex = Math.max(
+    0,
+    SETTINGS_CATEGORIES.findIndex((c) => c.id === activeCategory)
+  )
+  const hasAvailableUpdate = updateCheck?.status === 'available'
+
   return (
     <div
       className={`drawer-backdrop settings-drawer-backdrop ${visible ? 'open' : ''}`}
       onClick={() => setShowSettings(false)}
     >
       <div className={`settings-drawer ${visible ? 'open' : ''}`} onClick={(e) => e.stopPropagation()}>
-        <div className="settings-drawer-scroll">
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-          <h2 style={{ fontSize: 18, fontWeight: 600 }}>设置与音源管理</h2>
-          <button className="tb-icon-btn" onClick={() => setShowSettings(false)}>
-            <X size={17} />
-          </button>
+        <div className="settings-drawer-head">
+          <div className="settings-drawer-title-row">
+            <h2 className="settings-drawer-heading">设置与偏好</h2>
+            <button
+              className="glass-circle-btn settings-close-btn"
+              onClick={() => setShowSettings(false)}
+              title="关闭设置"
+              aria-label="关闭设置"
+            >
+              <X size={15} />
+            </button>
+          </div>
+
+          <div className="settings-cat-tabs" role="tablist" aria-label="设置分类">
+            <div
+              className="settings-cat-indicator"
+              style={{ transform: `translate3d(${activeCatIndex * 100}%, 0, 0)` }}
+              aria-hidden="true"
+            />
+            {SETTINGS_CATEGORIES.map((cat) => {
+              const active = cat.id === activeCategory
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  className={`settings-cat-tab ${active ? 'active' : ''}`}
+                  onClick={() => handleSelectCategory(cat.id)}
+                >
+                  <span>{cat.label}</span>
+                  {cat.id === 'about' && hasAvailableUpdate && (
+                    <span className="settings-cat-dot" aria-hidden="true" />
+                  )}
+                </button>
+              )
+            })}
+          </div>
         </div>
 
+        <div
+          ref={scrollContainerRef}
+          className="settings-drawer-scroll"
+          onScroll={handleDrawerScroll}
+        >
+        <div key={activeCategory} className="settings-cat-pane">
         {/* 0. Global Appearance Theme (Dark / Light / Follow System) */}
+        {activeCategory === 'appearance' && (
         <section>
           {(() => {
             const themeMode: ThemeMode = settings.themeMode ?? 'dark'
@@ -165,8 +443,10 @@ export const SettingsDrawer: React.FC = () => {
             )
           })()}
         </section>
+        )}
 
         {/* 3. Custom Online Audio Quality */}
+        {activeCategory === 'playback' && (
         <section>
           <h4 className="settings-section-title" style={{ marginBottom: 10 }}>
             自定义在线播放音质（权限不足时自动向下兼容）
@@ -187,8 +467,10 @@ export const SettingsDrawer: React.FC = () => {
             })}
           </div>
         </section>
+        )}
 
         {/* 4.2 Global Button & Liquid Glass Material (0..100 + Color Mode) */}
+        {activeCategory === 'appearance' && (
         <section>
           {(() => {
             const level = resolveButtonMaterialLevel(settings)
@@ -388,8 +670,10 @@ export const SettingsDrawer: React.FC = () => {
             )
           })()}
         </section>
+        )}
 
         {/* 4.45 Album / Playlist Detail & Search Play Auto-Jump Behavior */}
+        {activeCategory === 'playback' && (
         <section>
           {(() => {
             const autoOpen = settings.detailPlayAutoOpenPlayer !== false
@@ -400,7 +684,7 @@ export const SettingsDrawer: React.FC = () => {
             return (
               <>
                 <div className="settings-section-head">
-                  <h4 className="settings-section-title">选歌与搜索点击播放跳转</h4>
+                  <h4 className="settings-section-title">选歌、搜索与歌手页点击播放跳转</h4>
                   <span className="settings-pill-badge">
                     {autoOpen ? '自动进入播放页' : '保持在当前页'}
                   </span>
@@ -434,8 +718,11 @@ export const SettingsDrawer: React.FC = () => {
             )
           })()}
         </section>
+        )}
+
 
         {/* 4.46 Cloud Play History Sync (NetEase Cloud Music scrobble + Apple Music native MusicKit) */}
+        {activeCategory === 'playback' && (
         <section>
           {(() => {
             const syncEnabled = settings.cloudPlayHistorySync !== false
@@ -481,8 +768,10 @@ export const SettingsDrawer: React.FC = () => {
             )
           })()}
         </section>
+        )}
 
         {/* 4.5 Player Lyrics Display Settings */}
+        {activeCategory === 'visual' && (
         <section>
           <h4 className="settings-section-title" style={{ marginBottom: 10 }}>
             播放页歌词显示
@@ -544,8 +833,10 @@ export const SettingsDrawer: React.FC = () => {
             </label>
           </div>
         </section>
+        )}
 
         {/* 4.55 Album Wall Background Auto-Scroll Direction & Speed (0–100 aligned scale) */}
+        {activeCategory === 'visual' && (
         <section>
           {(() => {
             const rawSpeed = settings.collageDriftSpeed ?? 50
@@ -668,8 +959,11 @@ export const SettingsDrawer: React.FC = () => {
             )
           })()}
         </section>
+        )}
+
 
         {/* 4.58 Album Wall Idle Mouse Cursor Auto-Hide */}
+        {activeCategory === 'visual' && (
         <section>
           {(() => {
             const autoHideEnabled = settings.collageCursorAutoHide !== false
@@ -757,8 +1051,11 @@ export const SettingsDrawer: React.FC = () => {
             )
           })()}
         </section>
+        )}
+
 
         {/* 4.59 Dynamic Island Floating Bar, Size (50%-120%) & Lyric Font Weight — Unified Card */}
+        {activeCategory === 'desktop' && (
         <section>
           {(() => {
             const islandEnabled = Boolean(settings.dynamicIslandEnabled)
@@ -989,8 +1286,11 @@ export const SettingsDrawer: React.FC = () => {
             )
           })()}
         </section>
+        )}
+
 
         {/* 4.6 Player Corner Buttons Idle Auto-Hide Delay */}
+        {activeCategory === 'visual' && (
         <section>
           {(() => {
             const rawSec = Number(settings.zenAutoFadeSec ?? 3)
@@ -1059,8 +1359,11 @@ export const SettingsDrawer: React.FC = () => {
             )
           })()}
         </section>
+        )}
+
 
         {/* 4.65 Gallery Depth Clock Screensaver Idle Auto-Enter */}
+        {activeCategory === 'visual' && (
         <section>
           {(() => {
             const idleSec = Math.max(0, Math.round(settings.clockScreensaverIdleSec ?? 0))
@@ -1100,8 +1403,10 @@ export const SettingsDrawer: React.FC = () => {
             )
           })()}
         </section>
+        )}
 
         {/* 5. Vinyl Analog SFX */}
+        {activeCategory === 'playback' && (
         <section>
           <h4 className="settings-section-title" style={{ marginBottom: 10 }}>
             拟物黑胶音效
@@ -1157,13 +1462,19 @@ export const SettingsDrawer: React.FC = () => {
             />
           </div>
         </section>
+        )}
 
         {/* 6. Desktop & Tray & Cache */}
+        {activeCategory === 'desktop' && (
         <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <h4 className="settings-section-title">桌面行为与缓存</h4>
 
           <label className="settings-list-card" style={{ fontSize: 13 }}>
-            <span>{window.vinylAPI?.isMac ? '关闭主窗口后继续在后台运行（⌘Q 退出）' : '关闭窗口时最小化到系统托盘'}</span>
+            <span>
+              {window.vinylAPI?.isMac
+                ? '关闭主窗口后继续在后台运行（⌘Q 退出）'
+                : '关闭窗口时最小化到系统托盘'}
+            </span>
             <input
               type="checkbox"
               checked={settings.minimizeToTray}
@@ -1189,7 +1500,10 @@ export const SettingsDrawer: React.FC = () => {
 
           <div className="settings-group-box settings-hotkey-box">
             <div>全局播放/暂停：{shortcut(settings.hotkeys.playPause)}</div>
-            <div>全局下一曲 / 上一曲：{shortcut(settings.hotkeys.nextTrack)} / {shortcut(settings.hotkeys.prevTrack)}</div>
+            <div>
+              全局下一曲 / 上一曲：{shortcut(settings.hotkeys.nextTrack)} /{' '}
+              {shortcut(settings.hotkeys.prevTrack)}
+            </div>
           </div>
 
           <div className="settings-list-card">
@@ -1210,27 +1524,227 @@ export const SettingsDrawer: React.FC = () => {
             </button>
           </div>
         </section>
+        )}
 
         {/* 7. About & Version Info */}
-        <section style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        {activeCategory === 'about' && (
+        <section ref={versionSectionRef} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <h4 className="settings-section-title">版本信息</h4>
           <div className="settings-list-card settings-version-card">
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-              <div style={{ fontSize: 13.5, fontWeight: 650, letterSpacing: '0.01em' }}>
-                Vinyl 黑胶桌面播放器
+            <div className="settings-version-top">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+                <div style={{ fontSize: 13.5, fontWeight: 650, letterSpacing: '0.01em' }}>
+                  Vinyl 黑胶桌面播放器
+                </div>
+                <div className="settings-sub-meta">原作 @imnotkhalil · macOS 移植 @lil-finger</div>
+                <div className="settings-sub-meta">
+                  {appInfo
+                    ? `Electron ${appInfo.electron} · Chromium ${appInfo.chrome}`
+                    : '桌面级沉浸黑胶音乐客户端'}
+                </div>
               </div>
-              <div className="settings-sub-meta">原作 @imnotkhalil · macOS 移植 @lil-finger</div>
-              <div className="settings-sub-meta">
-                {appInfo
-                  ? `Electron ${appInfo.electron} · Chromium ${appInfo.chrome}`
-                  : '桌面级沉浸黑胶音乐客户端'}
+              <div className="settings-version-actions">
+                <span className="settings-version-pill">
+                  v{appInfo?.version ?? '1.4.7'}
+                </span>
+                {updateCheck?.status === 'available' ? (
+                  <button
+                    type="button"
+                    className="settings-update-badge-btn"
+                    onClick={() => void handleCheckUpdate(true)}
+                    disabled={checkingUpdate}
+                    title="发现新版本，点击重新检查"
+                  >
+                    <Sparkles size={11} />
+                    <span>新版本 v{updateCheck.latestVersion}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="settings-update-check-btn"
+                    onClick={() => void handleCheckUpdate(true)}
+                    disabled={checkingUpdate}
+                    title="检查 GitHub 最新版本"
+                  >
+                    {checkingUpdate ? (
+                      <>
+                        <RefreshCw size={11} className="spin" />
+                        <span>检查中</span>
+                      </>
+                    ) : updateCheck?.status === 'up-to-date' ? (
+                      <>
+                        <Check size={11} />
+                        <span>已是最新</span>
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw size={11} />
+                        <span>检查更新</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
-            <span className="settings-version-pill">
-              v{appInfo?.version ?? '1.4.4'}
-            </span>
+
+            {updateCheck?.status === 'available' && (
+              <div className="settings-update-panel">
+                <div className="settings-update-meta-row">
+                  <span className="settings-update-summary">
+                    可更新至 v{updateCheck.latestVersion}
+                    {updateCheck.asset?.size ? ` · ${formatBytes(updateCheck.asset.size)}` : ''}
+                    {updateCheck.asset
+                      ? updateCheck.asset.runtimeKind === 'portable'
+                        ? ' · 便携版'
+                        : ' · 安装版'
+                      : ''}
+                  </span>
+                  <div className="settings-update-links">
+                    {updateCheck.releaseNotes && (
+                      <button
+                        type="button"
+                        className="settings-update-text-link"
+                        onClick={() => setShowReleaseNotes((v) => !v)}
+                      >
+                        {showReleaseNotes ? '收起日志' : '更新日志'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="settings-update-text-link"
+                      onClick={() => void window.vinylAPI?.openReleasePage?.()}
+                      title="在浏览器打开 GitHub Release 页面"
+                    >
+                      <span>GitHub</span>
+                      <ExternalLink size={10} />
+                    </button>
+                  </div>
+                </div>
+
+                {showReleaseNotes && updateCheck.releaseNotes && (
+                  <div className="settings-update-notes">{updateCheck.releaseNotes}</div>
+                )}
+
+                {updateProgress &&
+                (updateProgress.phase === 'connecting' ||
+                  updateProgress.phase === 'fallback' ||
+                  updateProgress.phase === 'downloading') ? (
+                  <div className="settings-update-downloading">
+                    <div className="settings-update-progress-head">
+                      <span>
+                        {updateProgress.phase === 'downloading'
+                          ? `${updateProgress.route === 'direct' ? 'GitHub 直连' : '加速通道'} · ${updateProgress.percent}%`
+                          : updateProgress.message || '正在连接下载通道…'}
+                      </span>
+                      <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        {updateProgress.bytesPerSecond > 0
+                          ? `${formatBytes(updateProgress.bytesPerSecond)}/s`
+                          : updateProgress.totalBytes > 0
+                            ? `${formatBytes(updateProgress.transferredBytes)} / ${formatBytes(updateProgress.totalBytes)}`
+                            : ''}
+                      </span>
+                    </div>
+                    <div className="settings-update-progress-track">
+                      <div
+                        className={`settings-update-progress-fill ${
+                          updateProgress.phase !== 'downloading' ? 'is-indeterminate' : ''
+                        }`}
+                        style={{
+                          width:
+                            updateProgress.phase === 'downloading'
+                              ? `${Math.max(2, updateProgress.percent)}%`
+                              : '36%'
+                        }}
+                      />
+                    </div>
+                    <div className="settings-update-btn-row">
+                      <span className="settings-sub-meta">
+                        {updateProgress.totalBytes > 0
+                          ? `${formatBytes(updateProgress.transferredBytes)} / ${formatBytes(updateProgress.totalBytes)}`
+                          : '正在准备安装包…'}
+                      </span>
+                      <button
+                        type="button"
+                        className="secondary-pill-btn"
+                        style={{ padding: '4px 10px', fontSize: 11.5 }}
+                        onClick={() => void window.vinylAPI?.cancelUpdateDownload?.()}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  </div>
+                ) : downloadedPath ? (
+                  <div className="settings-update-btn-row">
+                    <button
+                      type="button"
+                      className="primary-pill-btn"
+                      style={{ flex: 1, padding: '7px 12px', fontSize: 12 }}
+                      onClick={() => void handleInstallUpdate()}
+                    >
+                      <Download size={13} />
+                      <span>
+                        {updateCheck.asset?.runtimeKind === 'portable'
+                          ? '打开新版本'
+                          : '立即安装并重启'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-pill-btn"
+                      style={{ padding: '7px 11px', fontSize: 12 }}
+                      onClick={() => void window.vinylAPI?.revealDownloadedUpdate?.()}
+                      title="打开安装包所在目录"
+                    >
+                      <FolderOpen size={13} />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="settings-update-btn-row">
+                    {updateCheck.asset ? (
+                      <button
+                        type="button"
+                        className="primary-pill-btn"
+                        style={{ flex: 1, padding: '7px 12px', fontSize: 12 }}
+                        onClick={() => void handleDownloadUpdate()}
+                      >
+                        <Download size={13} />
+                        <span>直接下载最新版本</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="primary-pill-btn"
+                        style={{ flex: 1, padding: '7px 12px', fontSize: 12 }}
+                        onClick={() => void window.vinylAPI?.openReleasePage?.()}
+                      >
+                        <ExternalLink size={13} />
+                        <span>前往 GitHub 下载</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {updateCheck?.status === 'error' && (
+              <div className="settings-update-error-row">
+                <span className="settings-sub-meta" style={{ flex: 1 }}>
+                  {updateCheck.error || '暂时无法检查更新'}
+                </span>
+                <button
+                  type="button"
+                  className="settings-update-text-link"
+                  onClick={() => void window.vinylAPI?.openReleasePage?.()}
+                >
+                  <span>GitHub</span>
+                  <ExternalLink size={10} />
+                </button>
+              </div>
+            )}
           </div>
         </section>
+        )}
+        </div>
         </div>
       </div>
     </div>

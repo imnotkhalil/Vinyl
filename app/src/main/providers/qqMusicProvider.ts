@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'crypto'
+import { BrowserWindow, session } from 'electron'
 import { decryptQrc } from 'qrc-decoder'
 import { LIKED_PLAYLIST_COVER_URL } from '../../shared/likedCover'
 import { parseLrc, parseQrc } from '../../shared/lrcParser'
@@ -39,17 +40,18 @@ import type {
 import { openWebLoginWindow } from './webLoginFallback'
 import { QQMusicMqttQrSession } from './qqMqttQr'
 
-const BIG_UIN_SENTINEL = '"__QQ_EXACT_UIN__"'
+export const BIG_UIN_SENTINEL = '__QQ_EXACT_UIN__'
 
-function stringifyWithExactUin(payload: Record<string, unknown>, exactUin: string): string {
+export function stringifyWithExactUin(payload: Record<string, unknown>, exactUin: string): string {
   const json = JSON.stringify(payload)
+  const quotedSentinel = JSON.stringify(BIG_UIN_SENTINEL)
   if (/^\d{1,22}$/.test(exactUin)) {
-    return json.replaceAll(BIG_UIN_SENTINEL, exactUin)
+    return json.replaceAll(quotedSentinel, exactUin)
   }
-  return json.replaceAll(BIG_UIN_SENTINEL, '0')
+  return json.replaceAll(quotedSentinel, '0')
 }
 
-function buildQQAuthCookieFromResponse(
+export function buildQQAuthCookieFromResponse(
   rawText: string,
   setCookies: string[],
   mode: 'qq' | 'wechat' | 'qqmusic',
@@ -86,7 +88,7 @@ function buildQQAuthCookieFromResponse(
   let data: any = null
   try {
     const parsed = JSON.parse(rawText)
-    data = parsed?.req?.data ?? parsed?.data ?? parsed
+    data = parsed?.req?.data ?? parsed?.req1?.data ?? parsed?.data ?? parsed
   } catch {
     data = null
   }
@@ -110,7 +112,9 @@ function buildQQAuthCookieFromResponse(
     (cookieMap.get('musicid') ?? '').replace(/^o0*/, '') ||
     (cookieMap.get('uin') ?? '').replace(/^o0*/, '')
 
+  const rawLoginType = Number(data?.loginType ?? data?.login_type ?? 0)
   const isWechat =
+    rawLoginType === 1 ||
     mode === 'wechat' ||
     musickey.startsWith('W_X_') ||
     Boolean(cookieMap.get('wxuin') || cookieMap.get('wxopenid')) ||
@@ -123,27 +127,175 @@ function buildQQAuthCookieFromResponse(
       cookieMap.set('wxuin', exactId)
     }
   }
-  if (rawEuin && !cookieMap.has('euin')) {
+  if (rawEuin) {
     cookieMap.set('euin', rawEuin)
   }
   if (data?.openid) {
-    cookieMap.set(isWechat ? 'wxopenid' : 'psrf_qqopenid', String(data.openid))
+    const openid = String(data.openid).trim()
+    if (openid) {
+      cookieMap.set('openid', openid)
+      cookieMap.set(isWechat ? 'wxopenid' : 'psrf_qqopenid', openid)
+    }
   }
   if (data?.unionid) {
-    cookieMap.set(isWechat ? 'wxunionid' : 'psrf_qqunionid', String(data.unionid))
+    const unionid = String(data.unionid).trim()
+    if (unionid) {
+      cookieMap.set('unionid', unionid)
+      cookieMap.set(isWechat ? 'wxunionid' : 'psrf_qqunionid', unionid)
+    }
   }
-  if (data?.refresh_key || data?.refresh_token) {
-    const rk = String(data.refresh_key || data.refresh_token)
-    cookieMap.set(isWechat ? 'wxrefresh_token' : 'psrf_qqrefresh_token', rk)
+  // Keep refresh_key, refresh_token, access_token, and expired_at strictly separate!
+  if (data?.refresh_key) {
+    const rk = String(data.refresh_key).trim()
+    if (rk) {
+      cookieMap.set('refresh_key', rk)
+    }
   }
+  if (data?.refresh_token) {
+    const rt = String(data.refresh_token).trim()
+    if (rt) {
+      cookieMap.set('refresh_token', rt)
+      cookieMap.set(isWechat ? 'wxrefresh_token' : 'psrf_qqrefresh_token', rt)
+    }
+  } else if (data?.refresh_key && !cookieMap.get(isWechat ? 'wxrefresh_token' : 'psrf_qqrefresh_token')) {
+    cookieMap.set(isWechat ? 'wxrefresh_token' : 'psrf_qqrefresh_token', String(data.refresh_key).trim())
+  }
+  if (data?.access_token) {
+    const at = String(data.access_token).trim()
+    if (at) {
+      cookieMap.set('access_token', at)
+      cookieMap.set('psrf_qqaccess_token', at)
+    }
+  }
+  const rawExpiredAt = Number(data?.expired_at ?? data?.expired_in ?? 0)
+  if (Number.isFinite(rawExpiredAt) && rawExpiredAt > 0) {
+    cookieMap.set('psrf_access_token_expiresAt', String(Math.floor(rawExpiredAt)))
+  }
+  const rawCreateTime = Number(data?.musickeyCreateTime ?? 0)
+  cookieMap.set(
+    'psrf_musickey_createtime',
+    String(
+      Number.isFinite(rawCreateTime) && rawCreateTime > 1_600_000_000
+        ? Math.floor(rawCreateTime)
+        : Math.floor(Date.now() / 1000)
+    )
+  )
+  const rawKeyExpiresIn = Number(data?.keyExpiresIn ?? 0)
+  if (Number.isFinite(rawKeyExpiresIn) && rawKeyExpiresIn > 0) {
+    cookieMap.set('psrf_musickey_expires_in', String(Math.floor(rawKeyExpiresIn)))
+  }
+  const rawNeedRefreshIn = Number(data?.needRefreshKeyIn ?? 0)
+  if (Number.isFinite(rawNeedRefreshIn) && rawNeedRefreshIn > 0) {
+    cookieMap.set('psrf_musickey_need_refresh_in', String(Math.floor(rawNeedRefreshIn)))
+  }
+
   cookieMap.set('tmeLoginType', isWechat ? '1' : '2')
   cookieMap.set('login_type', isWechat ? '2' : '1')
-  cookieMap.set('psrf_musickey_createtime', String(Math.floor(Date.now() / 1000)))
 
   const cookieHeader = Array.from(cookieMap.entries())
     .map(([k, v]) => `${k}=${v}`)
     .join('; ')
   return { cookieMap, cookieHeader }
+}
+
+export function buildQQRefreshRequest(cookieHeader: string): {
+  mode: 'qq' | 'wechat'
+  exactUin: string
+  bodyText: string
+} | null {
+  const cm = parseCookieHeader(cookieHeader)
+  const currentKey = cm.get('qqmusic_key') ?? cm.get('qm_keyst') ?? ''
+  const rawUin =
+    cm.get('wxuin') ??
+    cm.get('musicid') ??
+    cm.get('qqmusic_uin') ??
+    cm.get('uin') ??
+    cm.get('o_cookie') ??
+    ''
+  const exactUin = rawUin.replace(/^o0*/, '')
+  const isWechat = Boolean(
+    cm.get('tmeLoginType') === '1' ||
+      currentKey.startsWith('W_X_') ||
+      cm.get('wxuin') ||
+      cm.get('wxopenid') ||
+      cm.get('wxrefresh_token') ||
+      exactUin.length >= 16
+  )
+
+  const refreshKey =
+    cm.get('refresh_key') ??
+    (isWechat ? cm.get('wxrefresh_token') : cm.get('psrf_qqrefresh_token')) ??
+    cm.get('refresh_token') ??
+    ''
+  const refreshToken =
+    (isWechat ? cm.get('wxrefresh_token') : cm.get('psrf_qqrefresh_token')) ??
+    cm.get('refresh_token') ??
+    cm.get('refresh_key') ??
+    ''
+  const accessToken = cm.get('psrf_qqaccess_token') ?? cm.get('access_token') ?? ''
+  const expiredAt = Number(cm.get('psrf_access_token_expiresAt') ?? 0) || 0
+  const openid = isWechat
+    ? cm.get('wxopenid') ?? cm.get('openid') ?? ''
+    : cm.get('psrf_qqopenid') ?? cm.get('openid') ?? ''
+  const unionid = isWechat
+    ? cm.get('wxunionid') ?? cm.get('unionid') ?? ''
+    : cm.get('psrf_qqunionid') ?? cm.get('unionid') ?? ''
+
+  if (!refreshKey && !refreshToken) {
+    return null
+  }
+  if (!exactUin && !openid) {
+    return null
+  }
+
+  const loginType = isWechat ? 1 : 2
+  // Official QQ Music refresh protocol (L-1124/QQMusicApi): loginMode MUST ALWAYS be 2 for refresh!
+  const param: Record<string, unknown> = isWechat
+    ? {
+        openid,
+        refresh_token: refreshToken,
+        str_musicid: exactUin,
+        musickey: currentKey,
+        unionid,
+        refresh_key: refreshKey,
+        loginMode: 2
+      }
+    : {
+        openid,
+        access_token: accessToken,
+        refresh_token: refreshToken,
+        expired_in: expiredAt,
+        musicid: exactUin ? BIG_UIN_SENTINEL : 0,
+        musickey: currentKey,
+        refresh_key: refreshKey,
+        loginMode: 2
+      }
+
+  const payloadObj: Record<string, unknown> = {
+    comm: {
+      ct: 24,
+      cv: 0,
+      format: 'json',
+      platform: 'yqq',
+      tmeAppID: 'qqmusic',
+      tmeLoginType: loginType,
+      uin: exactUin ? BIG_UIN_SENTINEL : 0,
+      authst: currentKey,
+      g_tk: getGtk(currentKey)
+    },
+    req: {
+      module: 'music.login.LoginServer',
+      method: 'Login',
+      param
+    }
+  }
+
+  const bodyText = stringifyWithExactUin(payloadObj, exactUin)
+  return {
+    mode: isWechat ? 'wechat' : 'qq',
+    exactUin,
+    bodyText
+  }
 }
 
 const QQ_UA =
@@ -316,6 +468,11 @@ export class QQMusicProvider implements OnlineMusicProvider {
   private collectedAlbumIds = new Set<string>()
   private likedPlaylistId: string | null = null
   private likedLoadedAt = 0
+  private refreshInFlight: Promise<boolean> | null = null
+  private lastRefreshAttemptAt = 0
+  private lastAliveCheckAt = 0
+  private lastAliveState: 'unknown' | 'alive' | 'expired' = 'unknown'
+  private keepAliveTimer: ReturnType<typeof setInterval> | null = null
 
   private isTrackLiked(t: Track): boolean {
     if (this.likedTrackIds.has(t.id)) return true
@@ -361,6 +518,20 @@ export class QQMusicProvider implements OnlineMusicProvider {
 
   constructor(ctx: ProviderContext) {
     this.ctx = ctx
+    // Periodically keep QQ Music musickey fresh while the app is open (every 45 minutes)
+    this.keepAliveTimer = setInterval(() => {
+      if (this.ctx.vault.get('qq')?.cookie) {
+        void this.ensureFreshSession(false).catch(() => false)
+      }
+    }, 45 * 60 * 1000)
+    this.keepAliveTimer.unref?.()
+  }
+
+  dispose(): void {
+    if (this.keepAliveTimer) {
+      clearInterval(this.keepAliveTimer)
+      this.keepAliveTimer = null
+    }
   }
 
   private getCookie(): string {
@@ -587,15 +758,388 @@ export class QQMusicProvider implements OnlineMusicProvider {
     }
   }
 
+  private isAuthExpiredResponse(payload: unknown): boolean {
+    if (!payload || typeof payload !== 'object') return false
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const obj = payload as any
+    const codes = [
+      obj.code,
+      obj.req?.code,
+      obj.req1?.code,
+      obj.userInfo?.code,
+      obj.created?.code,
+      obj.favAlbums?.code,
+      obj.recentPlays?.code,
+      obj.homepage?.code
+    ]
+    return codes.some(
+      (c) =>
+        c === 1000 ||
+        c === 104400 ||
+        c === 104401 ||
+        c === 104003 ||
+        c === 400001 ||
+        c === 100001 ||
+        c === 200003
+    )
+  }
+
+  /**
+   * Verifies with Tencent's lightweight `GetLoginUserInfo` endpoint whether the current musickey
+   * is genuinely accepted. Returns 'alive', 'expired' (explicit auth rejection), or 'unknown' (network error).
+   */
+  private async checkSessionAlive(cookieOverride?: string, bypassCache = false): Promise<'alive' | 'expired' | 'unknown'> {
+    const cookie = cookieOverride ?? this.ctx.vault.get('qq')?.cookie ?? ''
+    if (!cookie) return 'expired'
+    if (!cookieOverride && !bypassCache && Date.now() - this.lastAliveCheckAt < 120_000 && this.lastAliveState !== 'unknown') {
+      return this.lastAliveState
+    }
+    const cm = parseCookieHeader(cookie)
+    const currentKey = cm.get('qqmusic_key') ?? cm.get('qm_keyst') ?? ''
+    const rawUin =
+      cm.get('wxuin') ??
+      cm.get('musicid') ??
+      cm.get('qqmusic_uin') ??
+      cm.get('uin') ??
+      cm.get('o_cookie') ??
+      ''
+    const exactUin = rawUin.replace(/^o0*/, '')
+    if (!currentKey || !exactUin) return 'expired'
+
+    const isWechat = Boolean(
+      cm.get('tmeLoginType') === '1' ||
+        currentKey.startsWith('W_X_') ||
+        cm.get('wxuin') ||
+        cm.get('wxopenid') ||
+        exactUin.length >= 16
+    )
+    const bodyText = stringifyWithExactUin(
+      {
+        comm: {
+          ct: 24,
+          cv: 47474,
+          format: 'json',
+          platform: 'yqq',
+          tmeAppID: 'qqmusic',
+          tmeLoginType: isWechat ? 1 : 2,
+          uin: BIG_UIN_SENTINEL,
+          authst: currentKey,
+          g_tk: getGtk(currentKey)
+        },
+        userInfo: {
+          module: 'music.UserInfo.userInfoServer',
+          method: 'GetLoginUserInfo',
+          param: {}
+        }
+      },
+      exactUin
+    )
+
+    try {
+      const res = await fetch(`https://u.y.qq.com/cgi-bin/musicu.fcg?g_tk=${getGtk(currentKey)}&format=json`, {
+        method: 'POST',
+        headers: {
+          'User-Agent': QQ_UA,
+          Referer: 'https://y.qq.com/',
+          Origin: 'https://y.qq.com',
+          'Content-Type': 'application/json',
+          Cookie: cookie
+        },
+        body: bodyText,
+        signal: AbortSignal.timeout(7_000)
+      })
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const json = (await res.json()) as any
+      const uiCode = Number(json?.userInfo?.code ?? json?.code ?? -1)
+      const state: 'alive' | 'expired' =
+        uiCode === 0 && !this.isAuthExpiredResponse(json) ? 'alive' : 'expired'
+      if (!cookieOverride) {
+        this.lastAliveCheckAt = Date.now()
+        this.lastAliveState = state
+      }
+      return state
+    } catch {
+      return 'unknown'
+    }
+  }
+
+  /**
+   * Fallback for accounts originally signed in via y.qq.com WebView (`persist:vinyl-login-qq`):
+   * silently visits y.qq.com in a hidden offscreen window for up to 7s so y.qq.com's own session
+   * cookies can renew `qqmusic_key` / `qm_keyst` with zero user prompts.
+   */
+  private async trySilentWebSessionRefresh(previousKey: string): Promise<{ cookieHeader: string; newKey: string } | null> {
+    if (typeof session?.fromPartition !== 'function') return null
+    try {
+      const ses = session.fromPartition('persist:vinyl-login-qq')
+      const readPartitionCookies = async () => {
+        const cookieMap = new Map<string, string>()
+        for (const domain of ['y.qq.com', '.y.qq.com', '.qq.com']) {
+          const list = await ses.cookies.get({ domain })
+          for (const c of list) {
+            if (c.name && c.value) cookieMap.set(c.name, c.value)
+          }
+        }
+        const key = cookieMap.get('qqmusic_key') ?? cookieMap.get('qm_keyst') ?? ''
+        const cookieHeader = Array.from(cookieMap.entries())
+          .map(([k, v]) => `${k}=${v}`)
+          .join('; ')
+        return { cookieMap, cookieHeader, key }
+      }
+
+      const initial = await readPartitionCookies()
+      if (initial.cookieMap.size === 0) return null
+      if (initial.key && initial.key !== previousKey) {
+        const alive = await this.checkSessionAlive(initial.cookieHeader, true)
+        if (alive === 'alive') {
+          return { cookieHeader: initial.cookieHeader, newKey: initial.key }
+        }
+      }
+
+      // Only spin up a hidden window if the partition actually contains QQ auth cookies
+      const hasAnyAuthSeed = Boolean(
+        initial.key ||
+          initial.cookieMap.get('p_skey') ||
+          initial.cookieMap.get('wxrefresh_token') ||
+          initial.cookieMap.get('psrf_qqrefresh_token')
+      )
+      if (!hasAnyAuthSeed || typeof BrowserWindow !== 'function') return null
+
+      return await new Promise<{ cookieHeader: string; newKey: string } | null>((resolve) => {
+        let settled = false
+        let hiddenWin: BrowserWindow | null = null
+        let pollTimer: ReturnType<typeof setInterval> | null = null
+        let hardTimer: ReturnType<typeof setTimeout> | null = null
+
+        const finish = (val: { cookieHeader: string; newKey: string } | null) => {
+          if (settled) return
+          settled = true
+          if (pollTimer) clearInterval(pollTimer)
+          if (hardTimer) clearTimeout(hardTimer)
+          try {
+            if (hiddenWin && !hiddenWin.isDestroyed()) hiddenWin.destroy()
+          } catch {
+            // ignore
+          }
+          resolve(val)
+        }
+
+        try {
+          hiddenWin = new BrowserWindow({
+            width: 800,
+            height: 600,
+            show: false,
+            skipTaskbar: true,
+            webPreferences: {
+              partition: 'persist:vinyl-login-qq',
+              nodeIntegration: false,
+              contextIsolation: true
+            }
+          })
+          hiddenWin.webContents.setAudioMuted(true)
+          hiddenWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+          pollTimer = setInterval(() => {
+            void readPartitionCookies().then(async (cur) => {
+              if (cur.key && cur.key !== previousKey) {
+                const alive = await this.checkSessionAlive(cur.cookieHeader, true)
+                if (alive === 'alive') {
+                  finish({ cookieHeader: cur.cookieHeader, newKey: cur.key })
+                }
+              }
+            })
+          }, 1200)
+          hardTimer = setTimeout(() => {
+            void readPartitionCookies().then(async (cur) => {
+              if (cur.key) {
+                const alive = await this.checkSessionAlive(cur.cookieHeader, true)
+                if (alive === 'alive') {
+                  finish({ cookieHeader: cur.cookieHeader, newKey: cur.key })
+                  return
+                }
+              }
+              finish(null)
+            })
+          }, 7000)
+          void hiddenWin.loadURL('https://y.qq.com/').catch(() => finish(null))
+        } catch {
+          finish(null)
+        }
+      })
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * Silently renews QQ Music `qqmusic_key` / `qm_keyst` via `music.login.LoginServer.Login`
+   * (with `loginMode: 2` and separate `refresh_key` / `refresh_token` / `access_token`)
+   * plus a hidden `persist:vinyl-login-qq` fallback, so restarting Vinyl after 24-72h
+   * seamlessly preserves account sync without requiring re-login.
+   */
+  private async ensureFreshSession(force = false): Promise<boolean> {
+    const cred = this.ctx.vault.get('qq')
+    if (!cred?.cookie) return false
+
+    const map = parseCookieHeader(cred.cookie)
+    const musickey = map.get('qqmusic_key') ?? map.get('qm_keyst') ?? ''
+    const createSec = Number(map.get('psrf_musickey_createtime') ?? 0)
+    const keyIssuedMs =
+      Number.isFinite(createSec) && createSec > 1_600_000_000
+        ? createSec * 1000
+        : cred.updatedAt || 0
+    const ageMs = Date.now() - keyIssuedMs
+
+    const keyExpiresSec = Number(map.get('psrf_musickey_expires_in') ?? 0)
+    const needRefreshSec = Number(map.get('psrf_musickey_need_refresh_in') ?? 0)
+    const proactiveThresholdMs =
+      needRefreshSec > 1800
+        ? Math.min(4 * 60 * 60 * 1000, needRefreshSec * 1000)
+        : keyExpiresSec > 3600
+          ? Math.min(4 * 60 * 60 * 1000, Math.max(60 * 60 * 1000, (keyExpiresSec * 1000) / 3))
+          : 4 * 60 * 60 * 1000
+
+    // Skip proactive refresh if current key is still fresh and not forced
+    if (!force && musickey && ageMs < proactiveThresholdMs) {
+      return false
+    }
+    // Avoid hammering Tencent when a non-forced refresh was already attempted recently
+    if (Date.now() - this.lastRefreshAttemptAt < 45_000 && !force) {
+      return false
+    }
+    if (this.refreshInFlight) {
+      return this.refreshInFlight
+    }
+
+    const runRefresh = async (): Promise<boolean> => {
+      this.lastRefreshAttemptAt = Date.now()
+      const currentCred = this.ctx.vault.get('qq')
+      if (!currentCred?.cookie) return false
+      const cm = parseCookieHeader(currentCred.cookie)
+      const currentKey = cm.get('qqmusic_key') ?? cm.get('qm_keyst') ?? ''
+      const refreshReq = buildQQRefreshRequest(currentCred.cookie)
+
+      if (refreshReq) {
+        const sign = zzcSign(refreshReq.bodyText)
+        const endpoints = [
+          `https://u6.y.qq.com/cgi-bin/musics.fcg?sign=${sign}`,
+          `https://u.y.qq.com/cgi-bin/musicu.fcg?g_tk=${getGtk(currentKey)}&format=json`
+        ]
+        for (const endpoint of endpoints) {
+          try {
+            const res = await fetch(endpoint, {
+              method: 'POST',
+              headers: {
+                'User-Agent': QQ_UA,
+                Referer: 'https://y.qq.com/',
+                Origin: 'https://y.qq.com',
+                'Content-Type': 'application/json',
+                Cookie: currentCred.cookie
+              },
+              body: refreshReq.bodyText,
+              signal: AbortSignal.timeout(10_000)
+            })
+            const rawText = await res.text()
+            let reqCode = -1
+            try {
+              const parsed = JSON.parse(rawText)
+              reqCode = Number(parsed?.req?.code ?? parsed?.code ?? -1)
+            } catch {
+              reqCode = -1
+            }
+            if (reqCode !== 0) continue
+
+            const seedCookies = Object.fromEntries(cm.entries())
+            const built = buildQQAuthCookieFromResponse(
+              rawText,
+              res.headers.getSetCookie?.() ?? [],
+              refreshReq.mode,
+              seedCookies
+            )
+            const newKey = built.cookieMap.get('qqmusic_key') ?? built.cookieMap.get('qm_keyst') ?? ''
+            if (newKey) {
+              const refreshedProfile =
+                currentCred.profile?.nickname && !currentCred.profile.nickname.startsWith('QQ音乐用户')
+                  ? currentCred.profile
+                  : (await this.fetchProfile(built.cookieHeader).catch(() => undefined)) ??
+                    currentCred.profile
+              this.ctx.vault.set({
+                ...currentCred,
+                cookie: built.cookieHeader,
+                profile: refreshedProfile,
+                updatedAt: Date.now()
+              })
+              this.lastAliveCheckAt = Date.now()
+              this.lastAliveState = 'alive'
+              return true
+            }
+          } catch {
+            // Try next endpoint
+          }
+        }
+      }
+
+      // Secondary fallback: silently refresh from persistent y.qq.com Electron partition if present
+      const webRefreshed = await this.trySilentWebSessionRefresh(currentKey)
+      if (webRefreshed) {
+        const refreshedProfile =
+          currentCred.profile?.nickname && !currentCred.profile.nickname.startsWith('QQ音乐用户')
+            ? currentCred.profile
+            : (await this.fetchProfile(webRefreshed.cookieHeader).catch(() => undefined)) ??
+              currentCred.profile
+        this.ctx.vault.set({
+          ...currentCred,
+          cookie: webRefreshed.cookieHeader,
+          profile: refreshedProfile,
+          updatedAt: Date.now()
+        })
+        this.lastAliveCheckAt = Date.now()
+        this.lastAliveState = 'alive'
+        return true
+      }
+
+      return false
+    }
+
+    this.refreshInFlight = runRefresh().finally(() => {
+      this.refreshInFlight = null
+    })
+    return this.refreshInFlight
+  }
+
   async getAuthStatus(): Promise<AuthStatus> {
     const cred = this.ctx.vault.get('qq')
     if (!cred?.cookie) return { source: 'qq', loggedIn: false }
+
+    // 1. Proactively renew aging musickey before verifying session health
+    await this.ensureFreshSession(false).catch(() => false)
+
+    // 2. Verify with Tencent whether current musickey is genuinely valid; force-refresh if rejected
+    let alive = await this.checkSessionAlive(undefined, false)
+    if (alive === 'expired') {
+      const refreshed = await this.ensureFreshSession(true).catch(() => false)
+      if (refreshed) {
+        alive = 'alive'
+      } else {
+        // Re-check once; if explicitly rejected by Tencent (not offline), report loggedIn: false
+        // instead of showing a misleading green dot over an empty album shelf.
+        const latest = this.ctx.vault.get('qq') ?? cred
+        return {
+          source: 'qq',
+          loggedIn: false,
+          profile: latest.profile,
+          loginMethod: latest.loginMethod,
+          updatedAt: latest.updatedAt
+        }
+      }
+    }
+
+    const latest = this.ctx.vault.get('qq') ?? cred
     return {
       source: 'qq',
       loggedIn: true,
-      profile: cred.profile,
-      loginMethod: cred.loginMethod,
-      updatedAt: cred.updatedAt
+      profile: latest.profile,
+      loginMethod: latest.loginMethod,
+      updatedAt: latest.updatedAt
     }
   }
 
@@ -945,7 +1489,7 @@ export class QQMusicProvider implements OnlineMusicProvider {
           const authCode = /[?&]code=([^&]+)/.exec(loc)?.[1] ?? ''
           if (authCode) {
             const loginPayload = JSON.stringify({
-              comm: { g_tk: 5381, platform: 'yqq', ct: 24, cv: 0 },
+              comm: { g_tk: 5381, platform: 'yqq', tmeAppID: 'qqmusic', tmeLoginType: 2, ct: 24, cv: 0 },
               req: {
                 module: 'QQConnectLogin.LoginServer',
                 method: 'QQLogin',
@@ -1036,16 +1580,20 @@ export class QQMusicProvider implements OnlineMusicProvider {
     this.collectedAlbumIds.clear()
     this.likedPlaylistId = null
     this.likedLoadedAt = 0
+    this.lastAliveCheckAt = 0
+    this.lastAliveState = 'unknown'
     this.ctx.vault.delete('qq')
     this.ctx.emitLibraryChanged('qq')
   }
 
-  async getPlaylists(): Promise<Playlist[]> {
+  async getPlaylists(allowRefreshRetry = true): Promise<Playlist[]> {
+    await this.ensureFreshSession(false).catch(() => false)
     const { uin, euin, gtk, authst, loginType, cookie } = this.getAuthMeta()
     if (!cookie || (uin === '0' && !euin)) return []
 
     const playlists: Playlist[] = []
     const seenIds = new Set<string>()
+    let sawAuthError = false
 
     // 1. Try classic profile homepage with exact uin, falling back to euin if needed
     for (const idParam of [uin, euin].filter((x) => x && x !== '0')) {
@@ -1058,6 +1606,7 @@ export class QQMusicProvider implements OnlineMusicProvider {
         )
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         const json = (await res.json()) as any
+        if (this.isAuthExpiredResponse(json)) sawAuthError = true
 
         const mymusic = json?.data?.mymusic ?? []
         if (Array.isArray(mymusic) && mymusic[0]?.id) {
@@ -1124,6 +1673,7 @@ export class QQMusicProvider implements OnlineMusicProvider {
           param: { uin: BIG_UIN_SENTINEL }
         }
       })) as any
+      if (this.isAuthExpiredResponse(mu)) sawAuthError = true
       const vList =
         mu?.created?.data?.v_playlist ??
         mu?.created?.data?.list ??
@@ -1159,10 +1709,21 @@ export class QQMusicProvider implements OnlineMusicProvider {
       // ignore
     }
 
+    if (playlists.length === 0 && allowRefreshRetry) {
+      const refreshed = await this.ensureFreshSession(true).catch(() => false)
+      if (refreshed) {
+        return this.getPlaylists(false)
+      }
+      if (sawAuthError) {
+        // Signal silent refresh attempt exhausted
+      }
+    }
+
     return playlists
   }
 
-  async getAlbumShelf(): Promise<AlbumShelfResult> {
+  async getAlbumShelf(allowRefreshRetry = true): Promise<AlbumShelfResult> {
+    await this.ensureFreshSession(false).catch(() => false)
     const { cookie, uin, authst, loginType } = this.getAuthMeta()
     if (!cookie || uin === '0') {
       return {
@@ -1177,6 +1738,7 @@ export class QQMusicProvider implements OnlineMusicProvider {
     const playCountMap = new Map<string, number>(this.ctx.db.getPlayCountMap('qq'))
     const collectedAlbums: Album[] = []
     const likedTracks: Track[] = []
+    let sawAuthError = false
 
     // 1. Fetch cloud play counts / listening history + explicitly collected albums in parallel
     try {
@@ -1194,6 +1756,14 @@ export class QQMusicProvider implements OnlineMusicProvider {
           param: { requestCnt: 2500, type: 2, updateTime: 0, lastTime: 0 }
         }
       })) as any
+
+      if (this.isAuthExpiredResponse(res) && allowRefreshRetry) {
+        sawAuthError = true
+        const refreshed = await this.ensureFreshSession(true).catch(() => false)
+        if (refreshed) {
+          return this.getAlbumShelf(false)
+        }
+      }
 
       const albumList = res?.favAlbums?.data?.v_list ?? []
       if (Array.isArray(albumList)) {
@@ -1268,6 +1838,13 @@ export class QQMusicProvider implements OnlineMusicProvider {
       }
     } catch {
       // ignore
+    }
+
+    if (collectedAlbums.length === 0 && likedTracks.length === 0 && allowRefreshRetry && !sawAuthError) {
+      const refreshed = await this.ensureFreshSession(true).catch(() => false)
+      if (refreshed) {
+        return this.getAlbumShelf(false)
+      }
     }
 
     return buildRankedAlbumShelf({
@@ -3033,6 +3610,118 @@ export class QQMusicProvider implements OnlineMusicProvider {
     } catch {
       return []
     }
+  }
+
+  async resolveTracksByIds(trackIds: string[]): Promise<Map<string, Track>> {
+    const result = new Map<string, Track>()
+    const uniqueIds = Array.from(new Set(trackIds.map((id) => id.trim()).filter(Boolean)))
+    if (uniqueIds.length === 0) return result
+    const wanted = new Set(uniqueIds)
+
+    const registerIfWanted = (track: Track): void => {
+      if (!track.title || track.title === '未知曲目') return
+      if (wanted.has(track.id) && !result.has(track.id)) {
+        result.set(track.id, track)
+      }
+      const sid = track.extra?.songId
+      if (sid && wanted.has(sid) && !result.has(sid)) {
+        result.set(sid, { ...track, id: sid })
+      }
+    }
+
+    // 1. Fast bulk lookup: user's recent cloud history (up to 2500 songs) + liked playlist in parallel
+    await this.ensureFreshSession(false).catch(() => false)
+    const { cookie, uin, authst, loginType } = this.getAuthMeta()
+    await Promise.all([
+      (async () => {
+        if (!cookie || uin === '0') return
+        try {
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const res = (await this.postMusicu({
+            comm: { ct: 24, cv: 47474, uin, authst, tmeLoginType: loginType, format: 'json' },
+            recentPlays: {
+              module: 'music.musicasset.PlayRecentlyRead',
+              method: 'GetPlayRecentlyInfo',
+              param: { requestCnt: 2500, type: 2, updateTime: 0, lastTime: 0 }
+            }
+          })) as any
+          const recentList =
+            res?.recentPlays?.data?.data?.songList ??
+            res?.recentPlays?.data?.songList ??
+            res?.recentPlays?.data?.list ??
+            res?.recentPlays?.data?.vec_info ??
+            []
+          if (Array.isArray(recentList)) {
+            for (const item of recentList) {
+              const rawSong = item?.track ?? item?.songInfo ?? item?.song ?? item
+              if (!rawSong || (!rawSong.mid && !rawSong.songmid && !rawSong.id && !rawSong.songid)) continue
+              registerIfWanted(mapQQTrack(rawSong))
+            }
+          }
+        } catch {
+          // fall through to batched detail lookup
+        }
+      })(),
+      (async () => {
+        if (!cookie || uin === '0') return
+        try {
+          const playlists = await this.getPlaylists()
+          const liked = playlists.find((p) => p.isLikedPlaylist) ?? playlists[0]
+          if (!liked) return
+          const tracks = await this.getPlaylistTracks(liked.id)
+          for (const t of tracks) registerIfWanted(t)
+        } catch {
+          // ignore
+        }
+      })()
+    ])
+
+    // 2. Batch resolve any remaining track IDs via music.pf_song_detail_svr (works even without auth cookie)
+    const remaining = uniqueIds.filter((id) => !result.has(id)).slice(0, 1000)
+    if (remaining.length > 0) {
+      const BATCH_SIZE = 25
+      const batches: string[][] = []
+      for (let i = 0; i < remaining.length; i += BATCH_SIZE) {
+        batches.push(remaining.slice(i, i + BATCH_SIZE))
+      }
+
+      const CONCURRENCY = 3
+      let cursor = 0
+      const workers = Array.from({ length: Math.min(CONCURRENCY, batches.length) }, async () => {
+        while (cursor < batches.length) {
+          const batch = batches[cursor++]
+          const payload: Record<string, unknown> = { comm: { ct: 24, cv: 0 } }
+          batch.forEach((rawId, idx) => {
+            const isNumeric = /^\d+$/.test(rawId)
+            payload[`s_${idx}`] = {
+              module: 'music.pf_song_detail_svr',
+              method: 'get_song_detail_yqq',
+              param: isNumeric
+                ? { song_id: Number(rawId), song_type: 0 }
+                : { song_mid: rawId, song_type: 0 }
+            }
+          })
+          try {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const res = (await this.postMusicu(payload)) as any
+            batch.forEach((rawId, idx) => {
+              const info = res?.[`s_${idx}`]?.data?.track_info
+              if (!info) return
+              const mapped = mapQQTrack(info)
+              if (!mapped.title || mapped.title === '未知曲目') return
+              if (!result.has(rawId)) {
+                result.set(rawId, { ...mapped, id: rawId })
+              }
+            })
+          } catch {
+            // continue other batches
+          }
+        }
+      })
+      await Promise.all(workers)
+    }
+
+    return result
   }
 
 }

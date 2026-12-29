@@ -33,6 +33,7 @@ import {
   type ScanProgressEvent,
   type SearchResult,
   type ShelfTab,
+  type UpdateCheckResult,
   type SleepTimerMode,
   type SleepTimerState,
   type Track,
@@ -60,6 +61,7 @@ export type ActiveView =
   | 'player'
   | 'search'
   | 'collage'
+  | 'calendar'
 
 export interface ShelfReturnOrigin {
   itemId: string
@@ -200,6 +202,9 @@ interface AppState {
   // Modals & Window State
   settings: AppSettings
   showSettings: boolean
+  settingsFocusVersionSeq: number
+  availableUpdate: UpdateCheckResult | null
+  updateBannerDismissed: boolean
   showSourceHub: boolean
   playlistPickerTrack: Track | null
   isFirstRunLogin: boolean
@@ -253,6 +258,7 @@ interface AppState {
   openPlayerView: () => void
   openSearchView: (initialKeyword?: string) => void
   openCollageView: () => void
+  openCalendarView: () => void
   goBack: () => void
   goToShelf: () => void
   focusFirstAlbumOnShelf: () => void
@@ -272,8 +278,10 @@ interface AppState {
   playInsertedTrack: (track: Track) => Promise<void>
   playTrackNext: (track: Track) => void
   addTrackToQueue: (track: Track) => void
+  removeQueueIndex: (idx: number) => void
+  clearQueue: () => void
   startCrossAlbumHop: (album: Album, tracks?: Track[], openPlayer?: boolean) => Promise<void>
-  playNextRandomAlbumTrack: (openPlayer?: boolean) => Promise<void>
+  playNextRandomAlbumTrack: (openPlayer?: boolean, direction?: 'next' | 'prev') => Promise<void>
   togglePlayPause: () => Promise<void>
   playNext: (isManualSkip?: boolean) => Promise<void>
   playPrev: () => Promise<void>
@@ -320,6 +328,9 @@ interface AppState {
 
   // Modals
   setShowSettings: (open: boolean) => void
+  openSettingsAtVersion: () => void
+  setAvailableUpdate: (check: UpdateCheckResult | null) => void
+  dismissUpdateBanner: () => void
   openSourceHub: (tab?: MusicSource) => void
   closeSourceHub: () => void
   setSourceHubTab: (tab: MusicSource) => void
@@ -333,6 +344,7 @@ let toastTimer: ReturnType<typeof setTimeout> | null = null
 let autoSkipTimer: ReturnType<typeof setTimeout> | null = null
 let sleepTimerInterval: ReturnType<typeof setInterval> | null = null
 let sideFlipTimer: ReturnType<typeof setTimeout> | null = null
+let listeningInterval: ReturnType<typeof setInterval> | null = null
 let lastPlaybackPersistTs = 0
 let restoredAudioPending = false
 let consecutiveAutoSkips = 0
@@ -340,6 +352,82 @@ let guessAutoAppendPlayCount = 0
 let guessRadioAdvanceCount = 0
 let lastSkipDirection: 1 | -1 = 1
 let lastLyricsSnapshotSync = 0
+
+function formatLocalDateKey(date = new Date()): string {
+  const y = date.getFullYear()
+  const m = String(date.getMonth() + 1).padStart(2, '0')
+  const d = String(date.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+const listeningAcc: {
+  track: Track | null
+  dateKey: string
+  pendingSec: number
+  lastTickMs: number
+} = {
+  track: null,
+  dateKey: '',
+  pendingSec: 0,
+  lastTickMs: 0
+}
+
+function flushListeningAccumulator(incrementPlayEvent = false): void {
+  const wholeSec = Math.floor(listeningAcc.pendingSec)
+  if (!listeningAcc.track || (wholeSec <= 0 && !incrementPlayEvent)) return
+  const payloadTrack = listeningAcc.track
+  const dateKey = listeningAcc.dateKey || formatLocalDateKey(new Date())
+  if (wholeSec > 0) {
+    listeningAcc.pendingSec = Math.max(0, listeningAcc.pendingSec - wholeSec)
+  }
+  void window.vinylAPI
+    ?.recordListening({
+      track: payloadTrack,
+      deltaSec: wholeSec,
+      dateKey,
+      incrementPlayEvent
+    })
+    .catch(() => {})
+}
+
+function tickListeningAccumulator(isPlaying: boolean, track: Track | null): void {
+  const now = Date.now()
+  if (!isPlaying || !track) {
+    if (listeningAcc.pendingSec >= 1) {
+      flushListeningAccumulator(false)
+    }
+    listeningAcc.lastTickMs = 0
+    return
+  }
+
+  const todayKey = formatLocalDateKey(new Date(now))
+  const trackChanged =
+    listeningAcc.track !== null &&
+    (listeningAcc.track.id !== track.id || listeningAcc.track.source !== track.source)
+  const dayChanged = Boolean(listeningAcc.dateKey && listeningAcc.dateKey !== todayKey)
+
+  if (trackChanged || dayChanged) {
+    flushListeningAccumulator(false)
+    listeningAcc.pendingSec = 0
+    listeningAcc.lastTickMs = now
+  }
+
+  listeningAcc.track = track
+  listeningAcc.dateKey = todayKey
+
+  if (listeningAcc.lastTickMs > 0) {
+    const dtSec = (now - listeningAcc.lastTickMs) / 1000
+    // Cap per-tick delta at 5s so OS sleep/hibernate never inflates listening duration
+    if (dtSec > 0 && dtSec <= 5) {
+      listeningAcc.pendingSec += dtSec
+    }
+  }
+  listeningAcc.lastTickMs = now
+
+  if (listeningAcc.pendingSec >= 10) {
+    flushListeningAccumulator(false)
+  }
+}
 
 const LAST_PLAYBACK_STORAGE_KEY = 'vinyl_last_playback_v1'
 const MAX_LYRICS_MEM_CACHE = 24
@@ -623,6 +711,9 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   settings: DEFAULT_APP_SETTINGS,
   showSettings: false,
+  settingsFocusVersionSeq: 0,
+  availableUpdate: null,
+  updateBannerDismissed: false,
   showSourceHub: false,
   playlistPickerTrack: null,
   isFirstRunLogin: false,
@@ -720,6 +811,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         onPlayStateChange: (isPlaying) => {
           set({ isPlaying })
           const st = get()
+          tickListeningAccumulator(isPlaying, st.currentTrack)
+          if (!isPlaying) {
+            flushListeningAccumulator(false)
+          }
           syncMiniSnapshot(st, true)
           if (!isPlaying) persistPlaybackSession(st, true)
         },
@@ -746,6 +841,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         },
         onPlayThresholdReached: (track) => {
           void window.vinylAPI?.recordPlay(track.source, track.id)
+          void window.vinylAPI
+            ?.recordListening({
+              track,
+              deltaSec: 0,
+              dateKey: formatLocalDateKey(new Date()),
+              incrementPlayEvent: true
+            })
+            .catch(() => {})
           const st = get()
           if (st.settings.cloudPlayHistorySync !== false) {
             const reportSec = Math.max(
@@ -765,6 +868,18 @@ export const useAppStore = create<AppState>((set, get) => ({
             void get().loadMoreGuessYouLike(st.guessRadioMode)
           }
         }
+      })
+    }
+
+    if (!listeningInterval) {
+      listeningInterval = setInterval(() => {
+        const st = get()
+        tickListeningAccumulator(st.isPlaying, st.currentTrack)
+      }, 1000)
+      window.addEventListener('beforeunload', () => {
+        const st = get()
+        tickListeningAccumulator(st.isPlaying, st.currentTrack)
+        flushListeningAccumulator(false)
       })
     }
 
@@ -804,6 +919,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         void get().refreshAudioOutputDevices()
       })
     }
+
 
     // Persist playback position cleanly right before window closes
     window.addEventListener('beforeunload', () => {
@@ -927,6 +1043,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     window.vinylAPI.onRemoteCommand((cmd, navSeq) => {
       const ackAfterPaint = () => {
         if (typeof navSeq === 'number' && navSeq > 0) {
+          // Wait 2 animation frames so React commit + layout + GPU paint are guaranteed on-screen before main reveals window
           requestAnimationFrame(() => {
             requestAnimationFrame(() => {
               window.vinylAPI?.notifyRemoteNavReady?.(navSeq)
@@ -1101,6 +1218,20 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
       }))
+      // If the user currently has a playlist open from this source (e.g. Apple Music 「资料库」),
+      // silently refresh its tracks too so newly synced songs appear live without re-entering!
+      const openPl = get().selectedPlaylist
+      if (openPl && openPl.source === source && get().activeView === 'playlistDetail') {
+        void window.vinylAPI
+          .getPlaylistTracks(source, openPl.id)
+          .then((freshTracks) => {
+            if (get().selectedPlaylist?.id === openPl.id) {
+              set({ selectedPlaylistTracks: freshTracks })
+            }
+          })
+          .catch(() => {})
+      }
+
       // Silently pre-warm Explore feed in the background so switching to 探索 is 0ms instant!
       if (!exploreWarmedThisSession.has(source)) {
         exploreWarmedThisSession.add(source)
@@ -1381,6 +1512,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       })
     }
 
+
     if (window.vinylAPI) {
       // Silently pre-warm Apple Music 1:1 motion cover on SSD so clicking Play starts instantaneously
       if (album.title && album.artist) {
@@ -1424,6 +1556,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         set({ detailPalette: palette })
       })
     }
+
 
     if (window.vinylAPI) {
       const tracks = await window.vinylAPI.getPlaylistTracks(playlist.source, playlist.id)
@@ -1550,6 +1683,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
   },
 
+  openCalendarView: () => {
+    const st = get()
+    tickListeningAccumulator(st.isPlaying, st.currentTrack)
+    flushListeningAccumulator(false)
+    set((s) => {
+      const nextStack = pushViewStack(s.viewStack, s.activeView, 'calendar')
+      return {
+        viewStack: nextStack,
+        previousView: nextStack[nextStack.length - 1] ?? 'shelf',
+        activeView: 'calendar'
+      }
+    })
+  },
+
   goBack: () => {
     const {
       activeView,
@@ -1590,7 +1737,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       } else if (
         targetView === 'collage' ||
         targetView === 'artistDetail' ||
-        targetView === 'search'
+        targetView === 'search' ||
+        targetView === 'calendar'
       ) {
         set({ activeView: targetView, viewStack: nextStack, previousView: nextPrev, showLyrics: false })
       } else {
@@ -1613,6 +1761,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (
         targetFromStack === 'collage' ||
         targetFromStack === 'search' ||
+        targetFromStack === 'calendar' ||
         targetFromStack === 'artistDetail' ||
         targetFromStack === 'player'
       ) {
@@ -1656,14 +1805,15 @@ export const useAppStore = create<AppState>((set, get) => ({
               : null
         }
       })
-    } else if (activeView === 'artistDetail') {
+    }
+ else if (activeView === 'artistDetail') {
       const targetView = targetFromStack === 'artistDetail' ? 'shelf' : targetFromStack
       set({
         activeView: targetView,
         viewStack: nextStack,
         previousView: nextPrev
       })
-    } else if (activeView === 'search' || activeView === 'collage') {
+    } else if (activeView === 'search' || activeView === 'collage' || activeView === 'calendar') {
       set({ activeView: 'shelf', viewStack: [], previousView: 'shelf' })
     }
   },
@@ -1887,6 +2037,44 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ queue: nextQueue })
     persistPlaybackSession(get(), false)
     showToast(`已添加到播放队列：「${track.title}」`)
+  },
+
+  removeQueueIndex: (idx: number) => {
+    const { queue, queueIndex, isPlaying, playTrackList, showToast } = get()
+    if (idx < 0 || idx >= queue.length) return
+    const removed = queue[idx]
+    const nextQueue = queue.filter((_, i) => i !== idx)
+    if (nextQueue.length === 0) {
+      audioEngine?.pause()
+      set({ queue: [], queueIndex: -1, isPlaying: false })
+      persistPlaybackSession(get(), false)
+      showToast(`已移出队列：「${removed.title}」`)
+      return
+    }
+    if (idx === queueIndex) {
+      const nextIdx = Math.min(idx, nextQueue.length - 1)
+      if (isPlaying) {
+        void playTrackList(nextQueue, nextIdx, false)
+      } else {
+        set({ queue: nextQueue, queueIndex: nextIdx, currentTrack: nextQueue[nextIdx] })
+        persistPlaybackSession(get(), false)
+      }
+      showToast(`已移出队列：「${removed.title}」`)
+      return
+    }
+    const nextCurrentIdx = idx < queueIndex ? Math.max(0, queueIndex - 1) : queueIndex
+    set({ queue: nextQueue, queueIndex: nextCurrentIdx })
+    persistPlaybackSession(get(), false)
+    showToast(`已移出队列：「${removed.title}」`)
+  },
+
+  clearQueue: () => {
+    const { queue, showToast } = get()
+    if (queue.length === 0) return
+    audioEngine?.pause()
+    set({ queue: [], queueIndex: -1, isPlaying: false })
+    persistPlaybackSession(get(), false)
+    showToast('已清空播放队列')
   },
 
   playTrackList: async (
@@ -2187,7 +2375,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     await get().playTrackList([chosen], 0, shouldOpenPlayer, true)
   },
 
-  playNextRandomAlbumTrack: async (openPlayer = false) => {
+  playNextRandomAlbumTrack: async (openPlayer = false, direction: 'next' | 'prev' = 'next') => {
     const state = get()
     const shelf = state.spaces[state.activeSource]?.shelf
     const allAlbums = shelf ? [...shelf.visibleAlbums, ...shelf.hiddenAlbums] : []
@@ -2227,11 +2415,24 @@ export const useAppStore = create<AppState>((set, get) => ({
       const chosen = albumTracks[Math.floor(Math.random() * albumTracks.length)]
       visited.add(nextAlbum.id)
       set({ crossAlbumVisitedIds: Array.from(visited) })
-      await get().playTrackList([chosen], 0, openPlayer, true)
+
+      // Preserve cross-album playback history inside `queue` so users can freely skip
+      // backward (`playPrev`) and forward (`playNext`) across hopped albums!
+      const curQueue = get().queue
+      if (direction === 'prev') {
+        const nextQueue = [chosen, ...curQueue].slice(0, 100)
+        await get().playTrackList(nextQueue, 0, openPlayer, true)
+      } else {
+        const rawQueue = [...curQueue, chosen]
+        const nextQueue = rawQueue.length > 100 ? rawQueue.slice(rawQueue.length - 100) : rawQueue
+        await get().playTrackList(nextQueue, nextQueue.length - 1, openPlayer, true)
+      }
       return
     }
 
-    get().showToast('暂未找到下一张可播放的随机专辑')
+    get().showToast(
+      direction === 'prev' ? '暂未找到上一张可播放的随机专辑' : '暂未找到下一张可播放的随机专辑'
+    )
   },
 
   playNext: async (isManualSkip = true) => {
@@ -2247,7 +2448,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     } = get()
     if (crossAlbumHop && repeatMode !== 'one') {
       lastSkipDirection = 1
-      await get().playNextRandomAlbumTrack(false)
+      // If user previously stepped backward via playPrev, advance forward through existing hop history first
+      if (queueIndex >= 0 && queueIndex + 1 < queue.length) {
+        await get().playTrackList(queue, queueIndex + 1, false, true)
+        return
+      }
+      await get().playNextRandomAlbumTrack(false, 'next')
       return
     }
     if (queue.length === 0) return
@@ -2320,14 +2526,22 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   playPrev: async () => {
-    const { queue, queueIndex, currentTime, guessRadioMode } = get()
+    const { queue, queueIndex, currentTime, guessRadioMode, crossAlbumHop } = get()
     if (queue.length === 0) return
     if (currentTime > 4) {
       get().seekTo(0)
       return
     }
-    const prevIdx = (queueIndex - 1 + queue.length) % queue.length
     lastSkipDirection = -1
+    if (crossAlbumHop) {
+      if (queueIndex > 0) {
+        await get().playTrackList(queue, queueIndex - 1, false, true)
+      } else {
+        await get().playNextRandomAlbumTrack(false, 'prev')
+      }
+      return
+    }
+    const prevIdx = (queueIndex - 1 + queue.length) % queue.length
     await get().playTrackList(queue, prevIdx, false, guessRadioMode)
   },
 
@@ -2885,7 +3099,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           remainingSec: rem
         }
       })
-    }, 1000)
+    }
+, 1000)
   },
 
   cancelSleepTimer: () => {
@@ -2910,7 +3125,13 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!window.vinylAPI) return
     const next = await window.vinylAPI.setDesktopLyricsLocked(locked)
     set({ isDesktopLyricsLocked: next })
-    get().showToast(next ? (window.vinylAPI.isMac ? '已锁定桌面歌词，可从菜单栏解锁' : '桌面歌词已锁定鼠标穿透（可从顶栏或托盘解锁）') : '已解锁桌面歌词')
+    get().showToast(
+      next
+        ? window.vinylAPI.isMac
+          ? '已锁定桌面歌词，可从菜单栏解锁'
+          : '桌面歌词已锁定鼠标穿透（可从顶栏或托盘解锁）'
+        : '已解锁桌面歌词'
+    )
   },
 
   updateDesktopLyricsSettings: async (partial: Partial<DesktopLyricsSettings>) => {
@@ -2994,6 +3215,21 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
   setShowQueueDrawer: (open: boolean) => set({ showQueueDrawer: open }),
   setShowSettings: (open: boolean) => set({ showSettings: open }),
+  openSettingsAtVersion: () =>
+    set((s) => ({
+      showSettings: true,
+      settingsFocusVersionSeq: s.settingsFocusVersionSeq + 1
+    })),
+  setAvailableUpdate: (check: UpdateCheckResult | null) =>
+    set((s) => ({
+      availableUpdate: check?.status === 'available' ? check : null,
+      updateBannerDismissed:
+        check?.status === 'available' &&
+        s.availableUpdate?.latestVersion === check.latestVersion
+          ? s.updateBannerDismissed
+          : false
+    })),
+  dismissUpdateBanner: () => set({ updateBannerDismissed: true }),
   openSourceHub: (tab?: MusicSource) =>
     set((s) => ({ showSourceHub: true, sourceHubTab: tab ?? s.activeSource })),
   closeSourceHub: () => {

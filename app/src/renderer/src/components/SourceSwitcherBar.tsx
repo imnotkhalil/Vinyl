@@ -2,6 +2,7 @@ import React from 'react'
 import { ChevronRight, Disc3, HardDrive } from 'lucide-react'
 import type { MusicSource } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
+import { SourceBrandLogo } from './SourceBrandLogo'
 
 export const SOURCE_META: Record<
   MusicSource,
@@ -140,11 +141,8 @@ export const SourceSwitcherBar: React.FC<SourceSwitcherBarProps> = ({ zenHidden 
             </div>
           )}
         </div>
-        <span
-          className="source-hub-badge"
-          style={{ background: meta.badgeBg, color: meta.badgeColor }}
-        >
-          {meta.badgeText}
+        <span className="source-hub-badge">
+          <SourceBrandLogo source={activeSource} size={17} shape="circle" />
         </span>
       </div>
 

@@ -24,6 +24,7 @@ import type {
   QrLoginSession
 } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
+import { SourceBrandLogo } from './SourceBrandLogo'
 import { SOURCE_META } from './SourceSwitcherBar'
 import { VinylLogo } from './VinylLogo'
 
@@ -56,7 +57,7 @@ const WEB_LOGIN_COPY: Partial<
     badge: '系统浏览器 OAuth 2.0 授权',
     title: '登录 Spotify',
     subtitle: '将在系统默认浏览器中打开 Spotify 官方授权页，无需重复输入密码，同意后自动回调并同步歌单、喜欢与专辑。',
-    note: '提示：支持个人 / Family Premium 完整音频播放，令牌仅加密存于本机。'
+    note: '提示：支持个人 / Family Premium 完整音频播放，令牌仅使用 Windows DPAPI 加密存于本机。'
   },
   qishui: {
     badge: '全屏官方网页登录',
@@ -357,7 +358,25 @@ export const AuthModal: React.FC = () => {
     }
   }, [showSourceHub, selectedSource])
 
-  if (!showSourceHub) return null
+  const [rendered, setRendered] = useState(showSourceHub)
+  const [isClosing, setIsClosing] = useState(false)
+
+  useEffect(() => {
+    if (showSourceHub) {
+      setRendered(true)
+      setIsClosing(false)
+      return undefined
+    }
+    if (!rendered) return undefined
+    setIsClosing(true)
+    const timer = window.setTimeout(() => {
+      setRendered(false)
+      setIsClosing(false)
+    }, 290)
+    return () => window.clearTimeout(timer)
+  }, [showSourceHub, rendered])
+
+  if (!rendered) return null
 
   const meta = SOURCE_META[selectedSource]
 
@@ -453,17 +472,18 @@ export const AuthModal: React.FC = () => {
 
   const welcomeMeta = welcomeProfile ? SOURCE_META[welcomeProfile.source] : meta
   const isCelebrating = loginStage === 'welcome' || loginStage === 'exiting'
+  const isHubExiting = isClosing || loginStage === 'exiting'
 
   return (
     <div
-      className={`modal-backdrop source-hub-backdrop ${loginStage === 'exiting' ? 'is-exiting' : ''}`}
+      className={`modal-backdrop source-hub-backdrop ${isHubExiting ? 'is-exiting' : ''}`}
       onClick={() => {
-        if (!isCelebrating) closeSourceHub()
+        if (!isCelebrating && !isHubExiting) closeSourceHub()
       }}
     >
       <div
         className={`source-hub-modal ${isCelebrating ? 'is-celebrating' : ''} ${
-          loginStage === 'exiting' ? 'is-exiting' : ''
+          isHubExiting ? 'is-exiting' : ''
         }`}
         style={{ '--hub-glow': meta.glowColor, '--hub-ring': meta.ringColor } as React.CSSProperties}
         onClick={(e) => e.stopPropagation()}
@@ -475,7 +495,7 @@ export const AuthModal: React.FC = () => {
             style={{ background: welcomeMeta.badgeBg }}
           >
             <div className="source-hub-welcome-watermark" aria-hidden="true">
-              {welcomeMeta.badgeText}
+              <SourceBrandLogo source={welcomeProfile.source} size={180} shape="squircle" />
             </div>
             <div className="source-hub-welcome-rings" aria-hidden="true" />
             <div className="source-hub-welcome-hero">
@@ -544,11 +564,8 @@ export const AuthModal: React.FC = () => {
                     aria-hidden="true"
                   />
                 )}
-                <span
-                  className="source-hub-nav-icon"
-                  style={{ background: itemMeta.badgeBg, color: itemMeta.badgeColor }}
-                >
-                  {itemMeta.badgeText}
+                <span className="source-hub-nav-icon">
+                  <SourceBrandLogo source={src} size={28} shape="squircle" />
                 </span>
                 <div className="source-hub-nav-text">
                   <div className="source-hub-nav-title">{itemMeta.label}</div>
@@ -597,14 +614,10 @@ export const AuthModal: React.FC = () => {
           {/* Panel Header */}
           <div className="source-hub-header">
             <div className="source-hub-header-title">
-              <span
-                className="source-hub-header-badge"
-                style={{ background: meta.badgeBg, color: meta.badgeColor }}
-              >
-                {meta.badgeText}
+              <span className="source-hub-header-badge">
+                <SourceBrandLogo source={selectedSource} size={30} shape="squircle" />
               </span>
               <div>
-                <div className="source-hub-header-code">{meta.englishCode}</div>
                 <h3>
                   {selectedSource === 'local'
                     ? '本地高解析曲库'
@@ -628,11 +641,8 @@ export const AuthModal: React.FC = () => {
                   <div className="source-hub-profile-avatar source-hub-profile-avatar-fallback">
                     <HardDrive size={34} strokeWidth={1.5} />
                   </div>
-                  <span
-                    className="source-hub-profile-badge"
-                    style={{ background: meta.badgeBg, color: meta.badgeColor }}
-                  >
-                    {meta.badgeText}
+                  <span className="source-hub-profile-badge">
+                    <SourceBrandLogo source={selectedSource} size={24} shape="circle" />
                   </span>
                 </div>
               </div>
@@ -831,11 +841,8 @@ export const AuthModal: React.FC = () => {
                       {isCustom ? <Server size={34} /> : <Disc3 size={36} />}
                     </div>
                   )}
-                  <span
-                    className="source-hub-profile-badge"
-                    style={{ background: meta.badgeBg, color: meta.badgeColor }}
-                  >
-                    {meta.badgeText}
+                  <span className="source-hub-profile-badge">
+                    <SourceBrandLogo source={selectedSource} size={24} shape="circle" />
                   </span>
                 </div>
               </div>
@@ -910,14 +917,8 @@ export const AuthModal: React.FC = () => {
                     className={`source-hub-profile-avatar source-hub-profile-avatar-fallback is-brand-emblem ${
                       fallbackBusySource === selectedSource ? 'is-pulsing' : ''
                     }`}
-                    style={{
-                      background: meta.badgeBg,
-                      color: meta.badgeColor,
-                      fontSize: 30,
-                      fontWeight: 800
-                    }}
                   >
-                    {meta.badgeText}
+                    <SourceBrandLogo source={selectedSource} size={76} shape="squircle" />
                   </div>
                 </div>
               </div>

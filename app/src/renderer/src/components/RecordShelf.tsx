@@ -7,6 +7,7 @@ import React, {
   useState
 } from 'react'
 import {
+  ArrowUpRight,
   ChevronLeft,
   ChevronRight,
   Dices,
@@ -20,7 +21,8 @@ import {
   Plus,
   QrCode,
   RefreshCw,
-  Search
+  Search,
+  X
 } from 'lucide-react'
 import {
   DEFAULT_PALETTE,
@@ -1871,6 +1873,7 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
   const openPlaylist = useAppStore((s) => s.openPlaylist)
   const openSearchView = useAppStore((s) => s.openSearchView)
   const openCollageView = useAppStore((s) => s.openCollageView)
+  const openCalendarView = useAppStore((s) => s.openCalendarView)
   const pickAndAddLocalFolder = useAppStore((s) => s.pickAndAddLocalFolder)
   const refreshSource = useAppStore((s) => s.refreshSource)
   const setAuthModalSource = useAppStore((s) => s.setAuthModalSource)
@@ -1878,6 +1881,10 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
   const playTrackList = useAppStore((s) => s.playTrackList)
   const togglePlayPause = useAppStore((s) => s.togglePlayPause)
   const showToast = useAppStore((s) => s.showToast)
+  const availableUpdate = useAppStore((s) => s.availableUpdate)
+  const updateBannerDismissed = useAppStore((s) => s.updateBannerDismissed)
+  const openSettingsAtVersion = useAppStore((s) => s.openSettingsAtVersion)
+  const dismissUpdateBanner = useAppStore((s) => s.dismissUpdateBanner)
 
   const [newPlaylistName, setNewPlaylistName] = useState('')
   const [creatingPl, setCreatingPl] = useState(false)
@@ -1959,16 +1966,16 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
     const prevTab = lastShelfTabRef.current
     lastShelfTabRef.current = space.shelfTab
     setTabDir(SHELF_TAB_INDEX[space.shelfTab] >= SHELF_TAB_INDEX[prevTab] ? 'forward' : 'backward')
-    setLeavingTab(prevTab)
+    setLeavingTab(prevTab === space.shelfTab ? null : prevTab)
   }
   useEffect(() => {
     if (!leavingTab) return
     const timer = window.setTimeout(() => {
       setLeavingTab(null)
       setTabDir(null)
-    }, 430)
+    }, 190)
     return () => window.clearTimeout(timer)
-  }, [leavingTab])
+  }, [leavingTab, space.shelfTab])
   const isTabMounted = (tab: ShelfTab): boolean => space.shelfTab === tab || leavingTab === tab
   const paneClass = (tab: ShelfTab): string => {
     if (space.shelfTab === tab) {
@@ -2233,9 +2240,43 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
       <div className="cf-edge-vignette cf-edge-left" aria-hidden="true" />
       <div className="cf-edge-vignette cf-edge-right" aria-hidden="true" />
 
-      {/* Standalone Home-Only Brand Mark in Top-Left */}
+      {/* Standalone Home-Only Brand Mark in Top-Left (click to open Listening Calendar) + Optional New-Version Prompt Pill */}
       <div className="shelf-brand-mark">
-        <VinylLogo size={24} showWordmark />
+        <button
+          type="button"
+          className="shelf-brand-trigger"
+          onClick={() => openCalendarView()}
+          title="查看听歌时光日历与使用时长"
+          aria-label="打开听歌时光日历"
+        >
+          <VinylLogo size={24} showWordmark />
+        </button>
+        {availableUpdate?.status === 'available' && !updateBannerDismissed && (
+          <div className="shelf-update-pill">
+            <button
+              type="button"
+              className="shelf-update-pill-main"
+              onClick={() => openSettingsAtVersion()}
+              title={`发现新版本 v${availableUpdate.latestVersion}，点击前往下载更新`}
+            >
+              <span className="shelf-update-dot" aria-hidden="true" />
+              <span>有新版本 v{availableUpdate.latestVersion}</span>
+              <ArrowUpRight size={12} className="shelf-update-arrow" />
+            </button>
+            <button
+              type="button"
+              className="shelf-update-pill-close"
+              onClick={(e) => {
+                e.stopPropagation()
+                dismissUpdateBanner()
+              }}
+              aria-label="暂时关闭更新提示"
+              title="暂时关闭"
+            >
+              <X size={11} />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Minimalist Architectural Top Bar */}
@@ -2433,11 +2474,17 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
         </div>
       ) : space.loading && !space.loaded ? (
         <div className="onboarding-wrap">
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 14 }}>
-            <Loader2 size={30} className="dock-mini-cover spinning" />
-            <span style={{ fontSize: 13.5, color: 'rgba(255,255,255,0.56)', letterSpacing: '0.04em' }}>
-              正在陈列唱片展台...
-            </span>
+          <div className="crystal-shelf-skeleton" aria-busy="true" aria-label="正在陈列唱片展台">
+            <div className="crystal-shelf-sk-stage">
+              <div className="crystal-shelf-sk-sleeve is-left crystal-sk" />
+              <div className="crystal-shelf-sk-sleeve is-center crystal-sk" />
+              <div className="crystal-shelf-sk-sleeve is-right crystal-sk" />
+            </div>
+            <div className="crystal-shelf-sk-caption">
+              <div className="crystal-sk crystal-sk-bar is-title" />
+              <div className="crystal-sk crystal-sk-bar is-sub" />
+            </div>
+            <span className="crystal-shelf-sk-label">正在陈列唱片展台...</span>
           </div>
         </div>
       ) : (
@@ -2448,8 +2495,11 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
               {albumFlowItems.length === 0 ? (
                 <div className="onboarding-wrap">
                   <div className="onboarding-card">
-                    <h3 style={{ fontSize: 18, marginBottom: 8 }}>当前空间暂无可展示的专辑</h3>
-                    <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.62)', marginBottom: 20 }}>
+                    <div className="onboarding-icon" aria-hidden="true">
+                      <Disc3 size={28} strokeWidth={1.6} />
+                    </div>
+                    <h3 className="onboarding-title">当前空间暂无可展示的专辑</h3>
+                    <p className="onboarding-desc">
                       {activeSource === 'local'
                         ? '所选文件夹中未发现受支持的音频文件，请添加包含音乐的目录。'
                         : '你可以通过右上角搜索任意专辑独立播放，或切换到「歌单」浏览。'}
@@ -2507,8 +2557,11 @@ export const RecordShelf: React.FC<RecordShelfProps> = ({ isVisible = true }) =>
               {playlistFlowItems.length === 0 ? (
                 <div className="onboarding-wrap">
                   <div className="onboarding-card">
-                    <h3 style={{ fontSize: 18, marginBottom: 8 }}>暂无歌单</h3>
-                    <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.62)', marginBottom: 20 }}>
+                    <div className="onboarding-icon" aria-hidden="true">
+                      <LayoutGrid size={26} strokeWidth={1.6} />
+                    </div>
+                    <h3 className="onboarding-title">暂无歌单</h3>
+                    <p className="onboarding-desc">
                       {activeSource === 'local'
                         ? '创建一个本地歌单来收藏你最常听的曲目。'
                         : '当前账号下暂未读取到公开歌单。'}

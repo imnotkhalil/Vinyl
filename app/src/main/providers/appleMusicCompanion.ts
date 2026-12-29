@@ -549,22 +549,69 @@ export class AppleMusicCompanion {
   /**
    * Full-featured authenticated MusicKit API request supporting GET / POST / PUT / DELETE + JSON body,
    * returning HTTP status & parsed payload (matching Folia's companionFavorites / companionPlaylist).
+   * When `noCache` is true on GET requests, fetches directly from `amp-api.music.apple.com` with
+   * `cache: 'no-store'` inside the live `music.apple.com` WebView2 origin so MusicKit's internal
+   * cache and WebView2's HTTP cache NEVER return stale library snapshots!
    */
   async apiRequest(
     path: string,
     query: Record<string, string | number> = {},
-    fetchOptions?: { method?: string; body?: string }
+    fetchOptions?: { method?: string; body?: string },
+    extra?: { noCache?: boolean; fallbackDevToken?: string }
   ): Promise<{ ok: boolean; status: number; data: unknown }> {
     const cleanPath = path.replace(/^\/+/, '')
+    const useNoCache = Boolean(extra?.noCache) && (!fetchOptions?.method || fetchOptions.method === 'GET')
+    const fallbackDev = extra?.fallbackDevToken || ''
     const res = await this.evaluateInMusicPage<{ ok: boolean; status: number; data: unknown }>(
       `(async () => {
         ${HELPER_SCRIPT_HEADER}
+        const cleanPath = ${JSON.stringify(cleanPath)};
+        const query = ${JSON.stringify(query)};
+        const useNoCache = ${useNoCache ? 'true' : 'false'};
+        const fallbackDev = ${JSON.stringify(fallbackDev)};
+
+        if (useNoCache && mk) {
+          const devToken =
+            (typeof mk.developerToken === 'string' && mk.developerToken) ||
+            (mk.configuration && typeof mk.configuration.developerToken === 'string' && mk.configuration.developerToken) ||
+            (mk._bag && typeof mk._bag.developerToken === 'string' && mk._bag.developerToken) ||
+            fallbackDev ||
+            '';
+          const userToken = typeof mk.musicUserToken === 'string' ? mk.musicUserToken : '';
+          if (devToken && userToken) {
+            try {
+              const qs = Object.entries(query)
+                .map(([k, v]) => encodeURIComponent(k).replace(/%5B/gi, '[').replace(/%5D/gi, ']') + '=' + encodeURIComponent(String(v)))
+                .join('&');
+              const baseUrl = cleanPath.startsWith('http')
+                ? cleanPath
+                : 'https://amp-api.music.apple.com/' + cleanPath;
+              const url = qs ? baseUrl + '?' + qs : baseUrl;
+              const resp = await fetch(url, {
+                method: 'GET',
+                cache: 'no-store',
+                headers: {
+                  Authorization: 'Bearer ' + devToken,
+                  'Music-User-Token': userToken,
+                  Accept: 'application/json'
+                }
+              });
+              const st = Number(resp.status || 0);
+              const data = st === 204 ? null : await resp.json().catch(() => null);
+              const hasErrors = Boolean(data && Array.isArray(data.errors) && data.errors.length > 0);
+              return { ok: st >= 200 && st < 300 && !hasErrors, status: st, data };
+            } catch (_) {
+              // fall through to MusicKit callApi
+            }
+          }
+        }
+
         if (!callApi) return { ok: false, status: 0, data: null };
         try {
           const opts = ${fetchOptions ? JSON.stringify({ fetchOptions }) : 'undefined'};
           const r = opts
-            ? await callApi(${JSON.stringify(cleanPath)}, ${JSON.stringify(query)}, opts)
-            : await callApi(${JSON.stringify(cleanPath)}, ${JSON.stringify(query)});
+            ? await callApi(cleanPath, query, opts)
+            : await callApi(cleanPath, query);
           const st = Number((r && (r.status || (r.response && r.response.status))) || 200);
           const hasErrors = Boolean(
             (r && r.data && Array.isArray(r.data.errors) && r.data.errors.length > 0) ||

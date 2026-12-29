@@ -193,30 +193,33 @@ export const CoverArt: React.FC<CoverArtProps> = ({
         style={{
           width: '100%',
           height: '100%',
+          borderRadius: 'inherit',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
           background: 'linear-gradient(135deg, #2b3340 0%, #1a1f28 100%)',
           color: 'rgba(255,255,255,0.36)',
-          padding: 16,
+          padding: thumb ? 4 : 16,
           textAlign: 'center',
           ...style
         }}
       >
-        <Disc3 size={42} strokeWidth={1.4} />
-        <span
-          style={{
-            marginTop: 10,
-            fontSize: 12,
-            maxWidth: '90%',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap'
-          }}
-        >
-          {alt}
-        </span>
+        <Disc3 size={thumb ? 18 : 42} strokeWidth={1.4} />
+        {!thumb && (
+          <span
+            style={{
+              marginTop: 10,
+              fontSize: 12,
+              maxWidth: '90%',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap'
+            }}
+          >
+            {alt}
+          </span>
+        )}
       </div>
     )
   }
@@ -229,6 +232,7 @@ export const CoverArt: React.FC<CoverArtProps> = ({
         position: 'relative',
         width: '100%',
         height: '100%',
+        borderRadius: 'inherit',
         overflow: 'hidden',
         ...style
       }}
@@ -242,6 +246,7 @@ export const CoverArt: React.FC<CoverArtProps> = ({
           style={{
             width: '100%',
             height: '100%',
+            borderRadius: 'inherit',
             objectFit: 'cover',
             display: 'block',
             userSelect: 'none'
@@ -281,6 +286,7 @@ export const CoverArt: React.FC<CoverArtProps> = ({
             inset: 0,
             width: '100%',
             height: '100%',
+            borderRadius: 'inherit',
             objectFit: 'contain',
             display: 'block',
             background: 'transparent',

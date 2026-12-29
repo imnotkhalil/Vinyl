@@ -13,6 +13,7 @@ import type { PaletteTheme, Track } from '../../../shared/types'
 import { useAppStore } from '../store/useAppStore'
 import { extractPaletteFromUrl } from '../utils/colorExtractor'
 import { CoverArt } from './CoverArt'
+import { LiveEqualizerBars } from './LiveEqualizerBars'
 
 interface ExploreViewProps {
   isActive: boolean
@@ -169,10 +170,39 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
 
   if (loading && !feed) {
     return (
-      <div className="explore-loading-wrap">
-        <Loader2 size={28} className="dock-mini-cover spinning" />
-        <div className="explore-loading-title">正在读取你的账号专属推荐...</div>
-        <div className="explore-loading-sub">同步猜你喜欢电台 · 每日 30 首 · 近 30 天重播榜</div>
+      <div className="explore-scroll-stage">
+        <div className="explore-container crystal-explore-skeleton" aria-busy="true">
+          <div className="crystal-explore-sk-hero">
+            <div className="crystal-sk crystal-sk-bar is-eyebrow" />
+            <div className="crystal-sk crystal-sk-bar is-heading" />
+            <div className="crystal-sk crystal-sk-bar is-sub-wide" />
+          </div>
+          <div className="explore-bento-grid">
+            {[0, 1].map((cardIdx) => (
+              <div key={cardIdx} className="explore-glass-card crystal-sk-card">
+                <div className="crystal-sk-card-head">
+                  <div className="crystal-sk crystal-sk-bar is-badge" />
+                  <div className="crystal-sk crystal-sk-bar is-card-title" />
+                </div>
+                <div className="crystal-sk-rows">
+                  {[0, 1, 2, 3, 4].map((rowIdx) => (
+                    <div key={rowIdx} className="crystal-sk-row">
+                      <div className="crystal-sk crystal-sk-thumb" />
+                      <div className="crystal-sk-row-lines">
+                        <div className="crystal-sk crystal-sk-bar is-row-title" />
+                        <div className="crystal-sk crystal-sk-bar is-row-sub" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="crystal-explore-sk-foot">
+            <Loader2 size={14} className="dock-mini-cover spinning" />
+            <span>正在同步猜你喜欢电台 · 每日 30 首 · 近 30 天重播榜</span>
+          </div>
+        </div>
       </div>
     )
   }
@@ -186,20 +216,23 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   ) {
     return (
       <div className="explore-loading-wrap">
-        <Compass size={32} strokeWidth={1.5} />
-        <div className="explore-loading-title">暂无个性化探索数据</div>
-        <div className="explore-loading-sub">
-          请先登录你的音乐账号或播放几首歌曲，探索页将自动为你同步专属推荐
+        <div className="onboarding-card crystal-empty-card">
+          <div className="onboarding-icon" aria-hidden="true">
+            <Compass size={28} strokeWidth={1.6} />
+          </div>
+          <h3 className="onboarding-title">暂无个性化探索数据</h3>
+          <p className="onboarding-desc">
+            请先登录你的音乐账号或播放几首歌曲，探索页将自动为你同步专属推荐。
+          </p>
+          <button
+            type="button"
+            className="secondary-pill-btn"
+            onClick={() => void loadExploreFeed(activeSource, true)}
+          >
+            <RefreshCw size={14} />
+            重新加载推荐
+          </button>
         </div>
-        <button
-          type="button"
-          className="secondary-pill-btn"
-          style={{ marginTop: 14 }}
-          onClick={() => void loadExploreFeed(activeSource, true)}
-        >
-          <RefreshCw size={14} />
-          重新加载推荐
-        </button>
       </div>
     )
   }
@@ -255,7 +288,11 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
       >
         {options?.rank !== undefined && (
           <span className={`explore-rank-num ${options.rank <= 3 ? 'is-top' : ''}`}>
-            {String(options.rank).padStart(2, '0')}
+            {isCurrent ? (
+              <LiveEqualizerBars playing={isPlaying} size="sm" />
+            ) : (
+              String(options.rank).padStart(2, '0')
+            )}
           </span>
         )}
         <div className="explore-track-cover">
@@ -324,6 +361,9 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
             )}
           </div>
         </div>
+        {options?.rank === undefined && isCurrent && (
+          <LiveEqualizerBars playing={isPlaying} size="sm" className="explore-row-eq" />
+        )}
         {options?.showPlayCount && (t.playCount ?? 0) > 0 && (
           <span className="explore-play-pill">{t.playCount} 次</span>
         )}
